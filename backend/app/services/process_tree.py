@@ -67,6 +67,40 @@ def command_fingerprint(cmdline: Iterable[str]) -> str:
     return " ".join(cmdline)
 
 
+def group_has_live_members(pgid: int) -> bool:
+    """True if the process group contains a non-zombie process.
+
+    A zombie group leader can keep a process group visible after it exited
+    (for example when the parent did not reap it). Treating that as alive
+    would trigger a pointless SIGKILL escalation.
+    """
+    try:
+        for proc in psutil.process_iter(["pid", "status"]):
+            try:
+                status = proc.info.get("status")
+                if status in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
+                    continue
+                if os.getpgid(proc.info["pid"]) == pgid:
+                    return True
+            except (
+                psutil.NoSuchProcess,
+                psutil.ZombieProcess,
+                psutil.AccessDenied,
+                ProcessLookupError,
+                TypeError,
+            ):
+                continue
+    except Exception:  # pragma: no cover - defensive
+        try:
+            os.killpg(pgid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+    return False
+
+
 def collect_tree(main: psutil.Process) -> list[ProcessRecord]:
     """Return the process tree rooted at main, depth-first, deduped by (pid, create_time)."""
 

@@ -217,3 +217,64 @@ def test_start_missing_working_directory(client):
     response = client.post(f"/api/v1/services/{service['id']}/start")
     assert response.status_code == 422
     assert "工作目录" in response.json()["detail"]
+
+
+def test_managed_stop_cleans_residual_group_after_leader_exit(
+    client, container, tmp_path
+):
+    marker = tmp_path / "child.pid"
+    script = (
+        "import subprocess, sys, time\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        f"open({str(marker)!r}, 'w').write(str(child.pid))\n"
+        "time.sleep(0.8)\n"
+    )
+    service = create_service(
+        client,
+        name="Residual group",
+        command=python_command(script),
+        working_directory=str(tmp_path),
+    )
+    started = client.post(f"/api/v1/services/{service['id']}/start")
+    assert started.status_code == 200, started.text
+    main_pid = client.get(f"/api/v1/services/{service['id']}").json()["runtime"]["pid"]
+    assert main_pid
+
+    deadline = time.monotonic() + 4
+    while time.monotonic() < deadline and not marker.exists():
+        time.sleep(0.05)
+    child_pid = int(marker.read_text())
+
+    def alive(pid: int) -> bool:
+        try:
+            return psutil.Process(pid).status() not in (
+                psutil.STATUS_ZOMBIE,
+                psutil.STATUS_DEAD,
+            )
+        except psutil.Error:
+            return False
+
+    while time.monotonic() < deadline and alive(main_pid):
+        time.sleep(0.05)
+    assert not alive(main_pid)
+    assert alive(child_pid)
+
+    changes = container.supervisor.reconcile()
+    assert any(change.status == "ERROR" for change in changes)
+    residual = client.get(f"/api/v1/services/{service['id']}").json()
+    assert residual["runtime"]["status"] == "ERROR"
+    assert residual["runtime"]["pid"] == main_pid
+    rejected = client.delete(f"/api/v1/services/{service['id']}")
+    assert rejected.status_code == 409
+
+    stopped = client.post(f"/api/v1/services/{service['id']}/stop", json={})
+    assert stopped.status_code == 200, stopped.text
+    assert stopped.json()["status"] == "STOPPED"
+
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline and psutil.pid_exists(child_pid):
+        time.sleep(0.05)
+    assert not psutil.pid_exists(child_pid)
+    detail = client.get(f"/api/v1/services/{service['id']}").json()
+    assert detail["runtime"]["status"] == "STOPPED"
+    assert detail["runtime"]["pid"] is None

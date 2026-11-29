@@ -41,6 +41,7 @@ from app.services.process_tree import (
     collect_tree,
     command_fingerprint,
     get_process,
+    group_has_live_members,
     identity_matches,
     process_uid,
     resolve_process,
@@ -214,6 +215,8 @@ class ProcessSupervisor:
                     runtime.pid, runtime.process_create_time
                 ):
                     continue
+                if self._has_residual_group(service, runtime):
+                    continue
                 if not inspect_start_config(
                     service.command, service.working_directory
                 ).ok:
@@ -262,6 +265,33 @@ class ProcessSupervisor:
                                 service.name,
                                 ServiceStatus.RUNNING.value,
                                 None,
+                            )
+                        )
+                    continue
+
+                if proc is None and self._has_residual_group(service, runtime):
+                    message = (
+                        "主进程已退出，但服务进程组仍有残留成员；"
+                        "请执行停止以清理。"
+                    )
+                    previous = parse_service_status(runtime.status)
+                    previous_error = runtime.last_error
+                    runtime.status = ServiceStatus.ERROR.value
+                    runtime.last_error = message
+                    runtime.last_seen_at = now
+                    if previous != ServiceStatus.ERROR or previous_error != message:
+                        events.add(
+                            "service.group_residual",
+                            message,
+                            service_id=service.id,
+                            metadata={"pgid": runtime.pgid},
+                        )
+                        changes.append(
+                            StatusChange(
+                                service.id,
+                                service.name,
+                                ServiceStatus.ERROR.value,
+                                message,
                             )
                         )
                     continue
@@ -392,6 +422,10 @@ class ProcessSupervisor:
             runtime.pid, runtime.process_create_time
         ):
             raise ConflictError("服务当前已在运行，请刷新状态后重试。")
+        if self._has_residual_group(service, runtime):
+            raise ConflictError(
+                "服务主进程已退出，但残留进程组仍在运行；请先执行停止以清理。"
+            )
 
         self._check_expected_port_conflicts(service)
 
@@ -529,6 +563,9 @@ class ProcessSupervisor:
 
         proc = get_process(runtime.pid)
         if proc is None:
+            residual = self._stop_residual_group(service, runtime)
+            if residual is not None:
+                return residual
             self._finalize_stopped(service_id, "进程已退出，状态已更新。")
             return OperationOutcome(service_id, ServiceStatus.STOPPED.value, "进程已退出，状态已更新。")
 
@@ -752,6 +789,107 @@ class ProcessSupervisor:
         )
 
     # ---------------------------------------------------------------- helpers
+    def _stop_residual_group(
+        self, service: Service, runtime: ServiceRuntime
+    ) -> OperationOutcome | None:
+        """Clean a managed service's process group after its leader exited.
+
+        The recorded PGID remains the group identity: while live members exist
+        the kernel cannot reuse that ID.  Adopted services never enter this path
+        because DevHub does not own their process group.
+        """
+        if parse_management_mode(service.management_mode) != ManagementMode.MANAGED:
+            return None
+        if not self._has_residual_group(service, runtime):
+            return None
+        pgid = runtime.pgid
+        assert pgid is not None
+        service_id = service.id
+        if pgid <= 1:
+            return None
+
+        self._set_status(service_id, ServiceStatus.STOPPING.value, last_error=None)
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+        except ProcessLookupError:
+            self._finalize_stopped(service_id, "残留进程组已退出。")
+            return OperationOutcome(
+                service_id, ServiceStatus.STOPPED.value, "残留进程组已退出。"
+            )
+        except PermissionError as exc:
+            self._set_status(
+                service_id,
+                ServiceStatus.ERROR.value,
+                last_error="没有权限终止主进程退出后的残留进程组。",
+            )
+            raise ProcessIdentityError(
+                "没有权限终止残留进程组，已拒绝操作。请手动检查。"
+            ) from exc
+
+        if self._wait_group_gone(pgid, TERM_TIMEOUT_SECONDS):
+            self._finalize_stopped(
+                service_id,
+                "主进程已退出，残留进程组已终止。",
+                event_type="service.group_stopped",
+            )
+            return OperationOutcome(
+                service_id, ServiceStatus.STOPPED.value, "主进程已退出，残留进程组已终止。"
+            )
+
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            self._finalize_stopped(service_id, "残留进程组已退出。")
+            return OperationOutcome(
+                service_id, ServiceStatus.STOPPED.value, "残留进程组已退出。"
+            )
+        except PermissionError as exc:
+            self._set_status(
+                service_id,
+                ServiceStatus.ERROR.value,
+                last_error="没有权限强制终止残留进程组。",
+            )
+            raise ProcessIdentityError(
+                "没有权限强制终止残留进程组，已拒绝操作。请手动检查。"
+            ) from exc
+
+        if self._wait_group_gone(pgid, KILL_TIMEOUT_SECONDS):
+            self._finalize_stopped(
+                service_id,
+                "主进程已退出，残留进程组已被强制终止。",
+                event_type="service.group_stopped",
+            )
+            return OperationOutcome(
+                service_id,
+                ServiceStatus.STOPPED.value,
+                "主进程已退出，残留进程组已被强制终止。",
+            )
+
+        message = "主进程已退出，但残留进程组未能完全终止，请检查系统状态。"
+        self._set_status(service_id, ServiceStatus.ERROR.value, last_error=message)
+        self._record_event(service_id, "service.group_stop_failed", message)
+        return OperationOutcome(
+            service_id, ServiceStatus.ERROR.value, message, still_running=True
+        )
+
+    def _has_residual_group(
+        self, service: Service, runtime: ServiceRuntime
+    ) -> bool:
+        if parse_management_mode(service.management_mode) != ManagementMode.MANAGED:
+            return False
+        pgid = runtime.pgid
+        if pgid is None or pgid <= 1:
+            return False
+        return self._group_has_live_members(pgid)
+
+    def _wait_group_gone(self, pgid: int, timeout: float) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if not self._group_has_live_members(pgid):
+                return True
+            time.sleep(0.1)
+        return not self._group_has_live_members(pgid)
+
     def _load(self, service_id: str) -> tuple[Service, ServiceRuntime]:
         with self.db.session() as session:
             repo = ServiceRepository(session)
@@ -891,48 +1029,8 @@ class ProcessSupervisor:
         runtime.command_fingerprint = None
 
     @staticmethod
-    def _group_exists(pgid: int) -> bool:
-        try:
-            os.killpg(pgid, 0)
-            return True
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return True
-
-    @staticmethod
     def _group_has_live_members(pgid: int) -> bool:
-        """True if the process group contains a non-zombie process.
-
-        A zombie group leader can keep a process group visible after it exited
-        (for example when the parent did not reap it). Treating that as alive
-        would trigger a pointless SIGKILL escalation.
-        """
-        try:
-            for proc in psutil.process_iter(["pid", "status"]):
-                try:
-                    status = proc.info.get("status")
-                    if status in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
-                        continue
-                    if os.getpgid(proc.info["pid"]) == pgid:
-                        return True
-                except (
-                    psutil.NoSuchProcess,
-                    psutil.ZombieProcess,
-                    psutil.AccessDenied,
-                    ProcessLookupError,
-                    TypeError,
-                ):
-                    continue
-        except Exception:  # pragma: no cover - defensive
-            try:
-                os.killpg(pgid, 0)
-                return True
-            except ProcessLookupError:
-                return False
-            except PermissionError:
-                return True
-        return False
+        return group_has_live_members(pgid)
 
     def _wait_process_gone(
         self, pid: int, create_time: float | None, timeout: float

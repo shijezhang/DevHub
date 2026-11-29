@@ -27,7 +27,7 @@ from app.schemas.service import (
 from app.services.keychain_manager import KeychainManager
 from app.services.port_attribution import attribute_ports
 from app.services.port_scanner import PortBinding, PortScanner
-from app.services.process_tree import resolve_process
+from app.services.process_tree import group_has_live_members, resolve_process
 from app.services.resource_monitor import ResourceMonitor
 from app.services.service_views import metrics_view, port_view, runtime_view
 from app.services.start_config import auto_start_problem, inspect_start_config
@@ -255,6 +255,15 @@ class ServiceRegistry:
             runtime.pid, runtime.process_create_time
         ):
             raise ConflictError("服务正在运行，不能直接删除。请先停止服务。")
+        if (
+            parse_management_mode(service.management_mode) == ManagementMode.MANAGED
+            and runtime.pgid is not None
+            and runtime.pgid > 1
+            and group_has_live_members(runtime.pgid)
+        ):
+            raise ConflictError(
+                "服务主进程已退出，但残留进程组仍在运行。请先停止服务以清理。"
+            )
         secret_keys = service.secret_env_keys
         with self.db.session() as session:
             repo = ServiceRepository(session)
