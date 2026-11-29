@@ -13,7 +13,8 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "@/api/client";
-import type { EventView, ServiceListItem, ServiceMetrics } from "@/api/types";
+import { REALTIME_EVENTS } from "@/api/events";
+import type { EventView, ServiceMetrics } from "@/api/types";
 import { PageHeader } from "@/components/layout/Layout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -21,6 +22,13 @@ import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { EmptyState, ErrorState, Skeleton } from "@/components/ui/feedback";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useDevHub, useRealtimeEvent } from "@/context/DevHubContext";
+import {
+  countActivePorts,
+  rankServices,
+  resourceTotals,
+  runningServices,
+  type RankedEntry,
+} from "@/lib/dashboard";
 import {
   formatBytes,
   formatBps,
@@ -62,54 +70,30 @@ export function DashboardPage() {
   }, [loadEvents]);
 
   useRealtimeEvent(
-    ["service.status_changed", "service.updated", "service.event_created"],
+    [
+      REALTIME_EVENTS.serviceStatusChanged,
+      REALTIME_EVENTS.serviceUpdated,
+      REALTIME_EVENTS.serviceEventCreated,
+    ],
     () => {
       void loadEvents();
     },
   );
 
   const items = services ?? [];
-  const running = items.filter((service) => service.runtime.status === "RUNNING");
-
-  const activePorts = useMemo(() => {
-    const ports = new Set<string>();
-    for (const service of running) {
-      for (const port of service.ports) {
-        ports.add(`${port.protocol}:${port.local_address}:${port.port}`);
-      }
-    }
-    return ports.size;
-  }, [running]);
-
-  const totals = useMemo(() => {
-    let cpu = 0;
-    let memory = 0;
-    for (const service of running) {
-      const metrics = metricFor(service);
-      cpu += metrics?.cpu_percent ?? 0;
-      memory += metrics?.memory_rss_bytes ?? 0;
-    }
-    return { cpu, memory };
-  }, [running, metricFor]);
-
-  const ranked = useMemo(() => {
-    const entries = running
-      .map((service) => ({
-        service,
-        metrics: metricFor(service),
-      }))
-      .filter((entry) => entry.metrics !== null);
-    const byCpu = [...entries]
-      .sort((a, b) => (b.metrics?.cpu_percent ?? 0) - (a.metrics?.cpu_percent ?? 0))
-      .slice(0, 5);
-    const byMemory = [...entries]
-      .sort(
-        (a, b) =>
-          (b.metrics?.memory_rss_bytes ?? 0) - (a.metrics?.memory_rss_bytes ?? 0),
-      )
-      .slice(0, 5);
-    return { byCpu, byMemory };
-  }, [running, metricFor]);
+  const running = useMemo(() => runningServices(items), [items]);
+  const activePorts = useMemo(() => countActivePorts(running), [running]);
+  const totals = useMemo(
+    () => resourceTotals(running, metricFor),
+    [running, metricFor],
+  );
+  const ranked = useMemo(
+    () => ({
+      byCpu: rankServices(running, metricFor, "cpu"),
+      byMemory: rankServices(running, metricFor, "memory"),
+    }),
+    [running, metricFor],
+  );
 
   async function handleRefresh() {
     setRefreshing(true);
@@ -386,7 +370,7 @@ function EventRow({ event }: { event: EventView }) {
   );
 }
 
-type RankedEntry = { service: ServiceListItem; metrics: ServiceMetrics | null };
+type TopListValue = (metrics: ServiceMetrics | null) => number;
 
 function TopListCard({
   title,
@@ -400,7 +384,7 @@ function TopListCard({
   title: string;
   icon: typeof Cpu;
   entries: RankedEntry[];
-  valueFor: (metrics: ServiceMetrics | null) => number;
+  valueFor: TopListValue;
   formatValue: (value: number) => string;
   barClass: string;
   emptyHint: string;

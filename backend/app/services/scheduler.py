@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-from datetime import datetime
 
 from app.core.logging import get_logger
 from app.core.realtime import RealtimeHub
@@ -49,7 +48,6 @@ class Scheduler:
         self.hub = hub
         self._stop = asyncio.Event()
         self._tasks: list[asyncio.Task] = []
-        self.last_scan_at: datetime | None = None
 
     async def start(self) -> None:
         self._stop.clear()
@@ -88,7 +86,6 @@ class Scheduler:
 
     async def _run_scan(self) -> None:
         snapshot = await asyncio.to_thread(self.scanner.scan)
-        self.last_scan_at = snapshot.scanned_at
         if snapshot.errors:
             logger.info("scan completed with warnings: %s", "; ".join(snapshot.errors))
 

@@ -11,6 +11,7 @@ import {
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "@/api/client";
+import { RECONNECTED_EVENT, REALTIME_EVENTS } from "@/api/events";
 import type {
   ClaimPayload,
   DiscoveryCandidate,
@@ -57,11 +58,11 @@ export function DiscoveryPage() {
 
   useRealtimeEvent(
     [
-      "port.snapshot_updated",
-      "discovery.candidate_added",
-      "discovery.candidate_removed",
-      "service.status_changed",
-      "__reconnected",
+      REALTIME_EVENTS.portSnapshotUpdated,
+      REALTIME_EVENTS.discoveryCandidateAdded,
+      REALTIME_EVENTS.discoveryCandidateRemoved,
+      REALTIME_EVENTS.serviceStatusChanged,
+      RECONNECTED_EVENT,
     ],
     () => refresh(),
   );

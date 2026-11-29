@@ -1,5 +1,5 @@
 import { Plus, Trash2 } from "lucide-react";
-import { useMemo, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import type {
   ServiceCreatePayload,
   ServiceDetail,
@@ -66,11 +66,6 @@ export function ServiceForm({
   const adopted = initial?.management_mode === "ADOPTED";
   const isEdit = mode === "edit";
   const autoStartDisabled = adopted;
-
-  const availableNewSecretSlots = useMemo(
-    () => newSecrets.length,
-    [newSecrets.length],
-  );
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -467,7 +462,7 @@ export function ServiceForm({
             </div>
           ))}
 
-          {availableNewSecretSlots === 0 ? (
+          {newSecrets.length === 0 ? (
             <Button
               type="button"
               variant="ghost"

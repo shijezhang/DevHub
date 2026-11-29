@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { api } from "@/api/client";
+import { RECONNECTED_EVENT, REALTIME_EVENTS } from "@/api/events";
 import type {
   PortBinding,
   RealtimeEvent,
@@ -141,7 +142,7 @@ export function DevHubProvider({ children }: { children: ReactNode }) {
         attempt = 0;
         setConnected(true);
         emit({
-          type: "__reconnected",
+          type: RECONNECTED_EVENT,
           timestamp: new Date().toISOString(),
           data: {},
         });
@@ -155,7 +156,7 @@ export function DevHubProvider({ children }: { children: ReactNode }) {
         } catch {
           return;
         }
-        if (event.type === "metrics.update") {
+        if (event.type === REALTIME_EVENTS.metricsUpdate) {
           const data = event.data as unknown as ServiceMetrics & {
             service_id: string;
           };
@@ -163,7 +164,7 @@ export function DevHubProvider({ children }: { children: ReactNode }) {
             const { service_id: serviceId, ...rest } = data;
             setMetrics((current) => ({ ...current, [serviceId]: rest }));
           }
-        } else if (event.type === "system.network_updated") {
+        } else if (event.type === REALTIME_EVENTS.systemNetworkUpdated) {
           const data = event.data as unknown as {
             upload_bps: number;
             download_bps: number;
@@ -174,7 +175,7 @@ export function DevHubProvider({ children }: { children: ReactNode }) {
             download_bps: data.download_bps ?? 0,
             sampled_at: data.sampled_at ?? null,
           });
-        } else if (event.type === "port.snapshot_updated") {
+        } else if (event.type === REALTIME_EVENTS.portSnapshotUpdated) {
           const data = event.data as {
             scanned_at?: string;
             services?: Record<string, PortBinding[]>;
@@ -191,9 +192,9 @@ export function DevHubProvider({ children }: { children: ReactNode }) {
             );
           }
         } else if (
-          event.type === "service.status_changed" ||
-          event.type === "service.updated" ||
-          event.type === "service.deleted"
+          event.type === REALTIME_EVENTS.serviceStatusChanged ||
+          event.type === REALTIME_EVENTS.serviceUpdated ||
+          event.type === REALTIME_EVENTS.serviceDeleted
         ) {
           scheduleServiceRefresh();
         }

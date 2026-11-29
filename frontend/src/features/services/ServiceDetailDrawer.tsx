@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/api/client";
+import { REALTIME_EVENTS } from "@/api/events";
 import type {
   HealthCheckResult,
   LogResponse,
@@ -38,6 +39,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useDevHub, useRealtimeEvent } from "@/context/DevHubContext";
 import { useToast } from "@/context/ToastContext";
 import { useApiData } from "@/hooks/useApiData";
+import { canDeleteService, serviceUptimeSeconds } from "@/lib/service-state";
 import {
   endpoint,
   formatBytes,
@@ -94,15 +96,18 @@ export function ServiceDetailDrawer({
     }
   }, [open, serviceId]);
 
-  useRealtimeEvent(["service.updated", "service.deleted"], (event) => {
-    const changedId = (event.data as { service_id?: string }).service_id;
-    if (!serviceId || changedId !== serviceId) return;
-    if (event.type === "service.deleted") {
-      onOpenChange(false);
-    } else {
-      detailState.refresh();
-    }
-  });
+  useRealtimeEvent(
+    [REALTIME_EVENTS.serviceUpdated, REALTIME_EVENTS.serviceDeleted],
+    (event) => {
+      const changedId = (event.data as { service_id?: string }).service_id;
+      if (!serviceId || changedId !== serviceId) return;
+      if (event.type === REALTIME_EVENTS.serviceDeleted) {
+        onOpenChange(false);
+      } else {
+        detailState.refresh();
+      }
+    },
+  );
 
   const loadProcesses = useCallback(async () => {
     if (!serviceId) return;
@@ -185,14 +190,8 @@ export function ServiceDetailDrawer({
   const runtime = liveService?.runtime ?? detail?.runtime;
   const ports = liveService?.ports ?? detail?.ports ?? [];
   const status = runtime?.status ?? "UNKNOWN";
-  const running =
-    status === "RUNNING" || status === "STARTING" || status === "STOPPING";
-  const uptime = (() => {
-    if (!runtime?.started_at || status !== "RUNNING") return null;
-    const start = new Date(runtime.started_at).getTime();
-    if (Number.isNaN(start)) return null;
-    return Math.max(0, (Date.now() - start) / 1000);
-  })();
+  const uptime = serviceUptimeSeconds(display);
+  const deletable = canDeleteService(display);
 
   async function handleUpdate(payload: ServiceUpdatePayload) {
     if (!serviceId) return;
@@ -289,8 +288,8 @@ export function ServiceDetailDrawer({
               size="sm"
               className="ml-auto text-rose-300 hover:bg-rose-500/10 hover:text-rose-200"
               onClick={() => setDeleteOpen(true)}
-              disabled={running}
-              title={running ? "运行中的服务不能删除，请先停止" : "删除服务登记"}
+              disabled={!deletable}
+              title={deletable ? "删除服务登记" : "运行中的服务不能删除，请先停止"}
             >
               <Trash2 className="h-3.5 w-3.5" />
               删除
