@@ -15,8 +15,8 @@
 | B0 | 治理文档骨架、基线记录 | DONE | pytest / ruff / build | 待填 |
 | B1 | 领域枚举、启动配置、JSON 解码、日志初始化 | DONE | 39 passed / ruff | d3a7c81 |
 | B2 | 视图映射、端口归属、Dashboard 服务、路由瘦身 | DONE | 40 passed / ruff | b2d4b39 |
-| B3 | 实时事件契约、调度器迁移与职责收敛 | DONE | 40 passed / ruff | 见下一批记录 |
-| B4 | 认领所有权收敛、Repository.require | PLANNED | discovery/API pytest | 待填 |
+| B3 | 实时事件契约、调度器迁移与职责收敛 | DONE | 40 passed / ruff | ba9ba62 |
+| B4 | 认领所有权收敛、Repository.require | DONE | 40 passed / ruff | 见下一批记录 |
 | B5 | 前端状态与 Dashboard 派生集中、死代码清理 | PLANNED | build | 待填 |
 | B6 | 架构防回归：AST 检查、前端 check:arch、事件契约测试 | PLANNED | pytest / build | 待填 |
 | B7 | 脚本公共库抽取 | PLANNED | bash -n / E2E | 待填 |

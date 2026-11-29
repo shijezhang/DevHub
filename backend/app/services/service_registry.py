@@ -6,15 +6,16 @@ import urllib.request
 import uuid
 
 from app.core.database import Database
-from app.core.errors import ConflictError, NotFoundError, ValidationError
+from app.core.errors import ConflictError, ValidationError
 from app.core.logging import get_logger
 from app.core.time import seconds_since, utcnow
-from app.domain import ServiceStatus, parse_management_mode
+from app.domain import ManagementMode, ServiceStatus, parse_management_mode
 from app.models.service import Service
 from app.models.service_runtime import ServiceRuntime
 from app.repositories.event_repository import EventRepository
 from app.repositories.service_repository import ServiceRepository
 from app.schemas.common import HealthCheckResult
+from app.schemas.discovery import ClaimRequest, DiscoveryCandidate
 from app.schemas.monitoring import PortsResponse
 from app.schemas.service import (
     ServiceCreate,
@@ -93,6 +94,59 @@ class ServiceRegistry:
             raise
         return self.detail(service_id)
 
+    def adopt(self, candidate: DiscoveryCandidate, request: ClaimRequest) -> str:
+        """Register a discovered external process as an Adopted Service."""
+        if resolve_process(candidate.pid, candidate.process_create_time) is None:
+            raise ConflictError("候选进程已退出或 PID 身份已变化，无法认领。")
+
+        service_id = str(uuid.uuid4())
+        name = (request.name or candidate.name or "").strip() or candidate.name
+        tags = [tag.strip() for tag in (request.tags or []) if tag.strip()]
+        web_url = (
+            f"http://127.0.0.1:{candidate.ports[0]}" if candidate.ports else None
+        )
+        with self.db.session() as session:
+            repo = ServiceRepository(session)
+            service = Service(
+                id=service_id,
+                name=name,
+                description=(request.description or "").strip(),
+                category=(request.category or "").strip(),
+                tags_json=json.dumps(tags, ensure_ascii=False),
+                project_path=candidate.project_path,
+                working_directory=candidate.cwd,
+                command=candidate.command or None,
+                expected_ports_json=json.dumps(candidate.ports),
+                web_url=web_url,
+                health_check_url=None,
+                auto_start=False,
+                management_mode=ManagementMode.ADOPTED.value,
+                env_json="{}",
+                secret_env_keys_json="[]",
+                is_deleted=False,
+            )
+            repo.add(service)
+            session.add(
+                ServiceRuntime(
+                    service_id=service_id,
+                    status=ServiceStatus.RUNNING.value,
+                    pid=candidate.pid,
+                    process_create_time=candidate.process_create_time,
+                    pgid=None,
+                    process_uid=candidate.uid,
+                    command_fingerprint=candidate.command,
+                    started_at=None,
+                    last_seen_at=utcnow(),
+                )
+            )
+            EventRepository(session).add(
+                "service.claimed",
+                f"已认领外部进程，PID {candidate.pid}。",
+                service_id=service_id,
+                metadata={"pid": candidate.pid, "ports": candidate.ports},
+            )
+        return service_id
+
     # ------------------------------------------------------------------ update
     def update(self, service_id: str, payload: ServiceUpdate) -> ServiceDetail:
         fields = payload.model_fields_set
@@ -133,9 +187,7 @@ class ServiceRegistry:
         try:
             with self.db.session() as session:
                 repo = ServiceRepository(session)
-                stored = repo.get(service_id)
-                if stored is None:
-                    raise NotFoundError("服务不存在或已被删除。")
+                stored = repo.require(service_id)
                 self._apply_update(stored, payload, fields)
                 stored.secret_env_keys_json = json.dumps(sorted(resulting_keys))
                 changed = sorted(fields - {"secret_env", "secret_env_delete"})
@@ -188,9 +240,7 @@ class ServiceRegistry:
         secret_keys = service.secret_env_keys
         with self.db.session() as session:
             repo = ServiceRepository(session)
-            stored = repo.get(service_id)
-            if stored is None:
-                raise NotFoundError("服务不存在或已被删除。")
+            stored = repo.require(service_id)
             stored.is_deleted = True
             stored.updated_at = utcnow()
             repo.delete_runtime(service_id)
@@ -200,6 +250,11 @@ class ServiceRegistry:
                 service_id=service_id,
             )
         self._delete_secrets_quietly(service_id, secret_keys)
+
+    def registered_processes(self) -> set[tuple[int, float]]:
+        """Process identities claimed by non-deleted services (Discovery read model)."""
+        with self.db.session() as session:
+            return ServiceRepository(session).registered_processes()
 
     # -------------------------------------------------------------------- views
     def list_items(self) -> list[ServiceListItem]:
@@ -217,9 +272,7 @@ class ServiceRegistry:
     def detail(self, service_id: str) -> ServiceDetail:
         snapshot = self.scanner.latest()
         with self.db.session() as session:
-            service = ServiceRepository(session).get(service_id)
-            if service is None:
-                raise NotFoundError("服务不存在或已被删除。")
+            service = ServiceRepository(session).require(service_id)
         attribution = attribute_ports(
             [service], snapshot.bindings if snapshot is not None else []
         )
@@ -256,9 +309,7 @@ class ServiceRegistry:
 
     def health_check(self, service_id: str) -> HealthCheckResult:
         with self.db.session() as session:
-            service = ServiceRepository(session).get(service_id)
-            if service is None:
-                raise NotFoundError("服务不存在或已被删除。")
+            service = ServiceRepository(session).require(service_id)
             url = service.health_check_url
         if not url:
             raise ValidationError("该服务未配置健康检查地址。")
@@ -290,11 +341,7 @@ class ServiceRegistry:
     def _load(self, service_id: str) -> tuple[Service, ServiceRuntime]:
         with self.db.session() as session:
             repo = ServiceRepository(session)
-            service = repo.get(service_id)
-            if service is None:
-                raise NotFoundError("服务不存在或已被删除。")
-            runtime = repo.ensure_runtime(service_id)
-            return service, runtime
+            return repo.require(service_id), repo.ensure_runtime(service_id)
 
     @staticmethod
     def _validate_auto_start(

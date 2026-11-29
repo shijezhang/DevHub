@@ -1,25 +1,15 @@
 from __future__ import annotations
 
-import json
 import os
 import shlex
 import threading
-import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Callable, Iterable
 
-from app.core.database import Database
-from app.core.errors import ConflictError, NotFoundError
-from app.core.time import utcnow
-from app.domain import ManagementMode, ServiceStatus
-from app.models.service import Service
-from app.models.service_runtime import ServiceRuntime
-from app.repositories.event_repository import EventRepository
-from app.repositories.service_repository import ServiceRepository
-from app.schemas.discovery import ClaimRequest, DiscoveryCandidate, DiscoveryResponse
+from app.core.errors import NotFoundError
+from app.schemas.discovery import DiscoveryCandidate, DiscoveryResponse
 from app.services.port_scanner import PortBinding, PortScanner, ProcessMetadata
-from app.services.process_tree import resolve_process
 from app.services.settings_service import AppSettingsService
 
 DEV_COMMANDS = {
@@ -204,6 +194,7 @@ def _is_registered(
 
 
 AncestorProvider = Callable[[int], list[ProcessMetadata]]
+RegisteredProcessProvider = Callable[[], set[tuple[int, float]]]
 
 
 def analyze_bindings(
@@ -313,14 +304,14 @@ def analyze_bindings(
 class DiscoveryEngine:
     def __init__(
         self,
-        db: Database,
         scanner: PortScanner,
         settings_service: AppSettingsService,
+        registered_provider: RegisteredProcessProvider,
         current_uid: int | None = None,
     ):
-        self.db = db
         self.scanner = scanner
         self.settings_service = settings_service
+        self.registered_provider = registered_provider
         self.current_uid = os.getuid() if current_uid is None else current_uid
         self._dismissed: set[str] = set()
         self._known_ids: set[str] = set()
@@ -329,14 +320,12 @@ class DiscoveryEngine:
     def build(self) -> DiscoveryResponse:
         snapshot = self.scanner.snapshot_or_scan()
         settings = self.settings_service.get()
-        with self.db.session() as session:
-            registered = ServiceRepository(session).registered_processes()
         with self._lock:
             dismissed = set(self._dismissed)
         candidates, other = analyze_bindings(
             bindings=snapshot.bindings,
             dev_directories=settings.dev_directories,
-            registered=registered,
+            registered=self.registered_provider(),
             dismissed=dismissed,
             current_uid=self.current_uid,
             ancestor_provider=self.scanner.get_ancestors,
@@ -369,67 +358,14 @@ class DiscoveryEngine:
             removed=tuple(sorted(removed_ids)),
         )
 
-    def claim(self, candidate_id: str, request: ClaimRequest) -> str:
+    def candidate(self, candidate_id: str) -> DiscoveryCandidate:
         response = self.build()
-        candidate = next(
+        found = next(
             (item for item in response.candidates if item.id == candidate_id), None
         )
-        if candidate is None:
+        if found is None:
             raise NotFoundError("候选服务已失效，请刷新 Discovery 列表。")
-        proc = resolve_process(candidate.pid, candidate.process_create_time)
-        if proc is None:
-            raise ConflictError("候选进程已退出或 PID 身份已变化，无法认领。")
-
-        service_id = str(uuid.uuid4())
-        name = (request.name or candidate.name or "").strip() or candidate.name
-        description = (request.description or "").strip()
-        category = (request.category or "").strip()
-        tags = [tag.strip() for tag in (request.tags or []) if tag.strip()]
-        web_url = (
-            f"http://127.0.0.1:{candidate.ports[0]}" if candidate.ports else None
-        )
-        fingerprint = candidate.command
-
-        with self.db.session() as session:
-            repo = ServiceRepository(session)
-            service = Service(
-                id=service_id,
-                name=name,
-                description=description,
-                category=category,
-                tags_json=json.dumps(tags, ensure_ascii=False),
-                project_path=candidate.project_path,
-                working_directory=candidate.cwd,
-                command=candidate.command or None,
-                expected_ports_json=json.dumps(candidate.ports),
-                web_url=web_url,
-                health_check_url=None,
-                auto_start=False,
-                management_mode=ManagementMode.ADOPTED.value,
-                env_json="{}",
-                secret_env_keys_json="[]",
-                is_deleted=False,
-            )
-            repo.add(service)
-            runtime = ServiceRuntime(
-                service_id=service_id,
-                status=ServiceStatus.RUNNING.value,
-                pid=candidate.pid,
-                process_create_time=candidate.process_create_time,
-                pgid=None,
-                process_uid=candidate.uid,
-                command_fingerprint=fingerprint,
-                started_at=None,
-                last_seen_at=utcnow(),
-            )
-            session.add(runtime)
-            EventRepository(session).add(
-                "service.claimed",
-                f"已认领外部进程，PID {candidate.pid}。",
-                service_id=service_id,
-                metadata={"pid": candidate.pid, "ports": candidate.ports},
-            )
-        return service_id
+        return found
 
     def dismiss(self, candidate_id: str) -> None:
         with self._lock:

@@ -14,7 +14,6 @@ import psutil
 from app.core.database import Database
 from app.core.errors import (
     ConflictError,
-    NotFoundError,
     ProcessIdentityError,
     ProcessOperationError,
     SecretStoreError,
@@ -476,9 +475,7 @@ class ProcessSupervisor:
         try:
             with self.db.session() as session:
                 repo = ServiceRepository(session)
-                stored = repo.get(service_id)
-                if stored is None:
-                    raise NotFoundError("服务不存在")
+                stored = repo.require(service_id)
                 runtime = repo.ensure_runtime(service_id)
                 runtime.status = ServiceStatus.RUNNING.value
                 runtime.pid = popen.pid
@@ -750,11 +747,7 @@ class ProcessSupervisor:
     def _load(self, service_id: str) -> tuple[Service, ServiceRuntime]:
         with self.db.session() as session:
             repo = ServiceRepository(session)
-            service = repo.get(service_id)
-            if service is None:
-                raise NotFoundError("服务不存在或已被删除。")
-            runtime = repo.ensure_runtime(service_id)
-            return service, runtime
+            return repo.require(service_id), repo.ensure_runtime(service_id)
 
     @contextmanager
     def _operation(self, service_id: str, name: str) -> Iterator[None]:

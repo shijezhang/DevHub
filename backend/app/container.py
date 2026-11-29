@@ -53,8 +53,10 @@ def build_container(
         keychain=keychain,
         monitor=monitor,
     )
-    discovery = DiscoveryEngine(db, scanner, settings_service)
     registry = ServiceRegistry(db, scanner, monitor, keychain)
+    discovery = DiscoveryEngine(
+        scanner, settings_service, registry.registered_processes
+    )
     dashboard = DashboardService(db, registry, monitor, scanner)
     event_log = EventLog(db)
     hub = RealtimeHub()

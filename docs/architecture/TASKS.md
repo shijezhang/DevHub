@@ -8,7 +8,7 @@
 |---|---|---|---|
 | G-01 | 建立架构地图、依赖规则、状态所有权文档 | DONE | 文档评审 |
 | G-02 | 启动配置校验单一实现（ADR-001） | DONE | pytest + API 测试 |
-| G-03 | Service 写入所有权收敛到 Registry（ADR-002） | PLANNED | Discovery/API 测试 |
+| G-03 | Service 写入所有权收敛到 Registry（ADR-002） | DONE | Discovery/API 测试 |
 | G-04 | 端口归属单一实现（ADR-003） | DONE | 子进程端口测试 |
 | G-05 | Dashboard 聚合下沉（ADR-004） | DONE | Dashboard API 测试 |
 | G-06 | 实时事件契约集中（ADR-005） | DONE | 事件契约测试 |

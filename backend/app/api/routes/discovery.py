@@ -28,8 +28,11 @@ async def claim_candidate(
     container: Container = Depends(get_container),
 ) -> ServiceDetail:
     request = payload or ClaimRequest()
+    candidate = await run_in_threadpool(
+        container.discovery.candidate, candidate_id
+    )
     service_id = await run_in_threadpool(
-        container.discovery.claim, candidate_id, request
+        container.registry.adopt, candidate, request
     )
     detail = await run_in_threadpool(container.registry.detail, service_id)
     await container.hub.broadcast(service_updated(service_id))
