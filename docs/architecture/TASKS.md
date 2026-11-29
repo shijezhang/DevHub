@@ -14,7 +14,7 @@
 | G-06 | 实时事件契约集中（ADR-005） | DONE | 事件契约测试 |
 | G-07 | 调度器移动到服务层（ADR-006） | DONE | 全量 pytest |
 | G-08 | 前端派生状态集中（ADR-007） | DONE | tsc 构建 + E2E |
-| G-09 | 脚本公共逻辑抽取（ADR-008） | PLANNED | bash -n + E2E |
+| G-09 | 脚本公共逻辑抽取（ADR-008） | DONE | bash -n + E2E |
 | G-10 | 删除死代码与重复实现 | DONE | rg + pytest |
 | G-11 | 建立后端分层 AST 检查与前端架构检查 | DONE | test_architecture / check:arch |
 | G-12 | 修复重复配置 logging handler 泄漏 | DONE | 多 App 测试 |

@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+. "$ROOT/scripts/lib.sh"
 
 DATA_DIR="$(mktemp -d "${TMPDIR:-/tmp}/devhub-e2e.XXXXXX")"
 export DEVHUB_DATA_DIR="$DATA_DIR"
@@ -17,7 +18,8 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-"$ROOT/.venv/bin/python" -m alembic -c backend/alembic.ini upgrade head
+devhub_require_venv "$ROOT"
+devhub_migrate "$ROOT"
 
 "$ROOT/.venv/bin/python" -m uvicorn app.main:create_app \
   --factory \

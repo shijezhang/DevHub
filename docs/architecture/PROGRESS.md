@@ -18,8 +18,8 @@
 | B3 | 实时事件契约、调度器迁移与职责收敛 | DONE | 40 passed / ruff | ba9ba62 |
 | B4 | 认领所有权收敛、Repository.require | DONE | 40 passed / ruff | 20da23b |
 | B5 | 前端状态与 Dashboard 派生集中、死代码清理 | DONE | build + pytest | 018fd26 |
-| B6 | 架构防回归：AST 检查、前端 check:arch、事件契约测试 | DONE | 46 passed / build | 见下一批记录 |
-| B7 | 脚本公共库抽取 | PLANNED | bash -n / E2E | 待填 |
+| B6 | 架构防回归：AST 检查、前端 check:arch、事件契约测试 | DONE | 46 passed / build | abadbc1 |
+| B7 | 脚本公共库抽取 | DONE | bash -n | 见下一批记录 |
 | B8 | 文档同步与最终验证 | PLANNED | pytest / ruff / build / E2E | 待填 |
 
 > Commit 列在对应提交后填写；最终提交中保留本表。
