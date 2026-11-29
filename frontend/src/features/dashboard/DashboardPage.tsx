@@ -10,7 +10,7 @@ import {
   RefreshCw,
   Server,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, lazy, Suspense } from "react";
 import { Link } from "react-router-dom";
 import { api } from "@/api/client";
 import { REALTIME_EVENTS } from "@/api/events";
@@ -36,7 +36,10 @@ import {
   formatTime,
   relativeTime,
 } from "@/lib/utils";
-import { NetworkChart } from "./NetworkChart";
+
+const NetworkChart = lazy(() =>
+  import("./NetworkChart").then((module) => ({ default: module.NetworkChart })),
+);
 
 export function DashboardPage() {
   const {
@@ -224,11 +227,13 @@ export function DashboardPage() {
                 }
               />
               <CardBody className="pb-3 pt-2">
-                <NetworkChart
-                  uploadBps={system.upload_bps}
-                  downloadBps={system.download_bps}
-                  sampledAt={system.sampled_at}
-                />
+                <Suspense fallback={<Skeleton className="h-[150px] w-full" />}>
+                  <NetworkChart
+                    uploadBps={system.upload_bps}
+                    downloadBps={system.download_bps}
+                    sampledAt={system.sampled_at}
+                  />
+                </Suspense>
                 <div className="mt-1 flex items-center gap-4 text-[10px] text-slate-600">
                   <span className="flex items-center gap-1">
                     <span className="h-1.5 w-4 rounded-full bg-accent" />
