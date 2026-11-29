@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import urllib.error
 import urllib.request
 import uuid
@@ -46,6 +47,10 @@ class ServiceRegistry:
         self.scanner = scanner
         self.monitor = monitor
         self.keychain = keychain
+        # Claims are serialized so two requests cannot register the same
+        # process instance twice.  DevHub supports one backend per data dir;
+        # a cross-process guard would require a database constraint.
+        self._adopt_lock = threading.Lock()
 
     # ------------------------------------------------------------------ create
     def create(self, payload: ServiceCreate) -> ServiceDetail:
@@ -100,6 +105,12 @@ class ServiceRegistry:
 
     def adopt(self, candidate: DiscoveryCandidate, request: ClaimRequest) -> str:
         """Register a discovered external process as an Adopted Service."""
+        with self._adopt_lock:
+            return self._adopt_locked(candidate, request)
+
+    def _adopt_locked(
+        self, candidate: DiscoveryCandidate, request: ClaimRequest
+    ) -> str:
         if resolve_process(candidate.pid, candidate.process_create_time) is None:
             raise ConflictError("候选进程已退出或 PID 身份已变化，无法认领。")
 
@@ -111,6 +122,9 @@ class ServiceRegistry:
         )
         with self.db.session() as session:
             repo = ServiceRepository(session)
+            identity = (candidate.pid, candidate.process_create_time)
+            if identity in repo.registered_processes():
+                raise ConflictError("该进程已被登记为服务，请刷新 Discovery 列表。")
             service = Service(
                 id=service_id,
                 name=name,
