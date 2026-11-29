@@ -319,7 +319,7 @@ class DiscoveryEngine:
         self._lock = threading.Lock()
 
     def build(self) -> DiscoveryResponse:
-        snapshot = self.scanner.latest() or self.scanner.scan()
+        snapshot = self.scanner.snapshot_or_scan()
         settings = self.settings_service.get()
         with self.db.session() as session:
             registered = ServiceRepository(session).registered_processes()
@@ -407,10 +407,3 @@ class DiscoveryEngine:
     def dismiss(self, candidate_id: str) -> None:
         with self._lock:
             self._dismissed.add(candidate_id)
-
-    def dismissed_ids(self) -> set[str]:
-        with self._lock:
-            return set(self._dismissed)
-
-    def other_ports(self) -> list[PortBinding]:
-        return self.build().other_ports

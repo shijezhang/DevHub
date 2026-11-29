@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 import re
-import shlex
 import subprocess
 import threading
 import time
@@ -153,6 +152,7 @@ class PortScanner:
         self.settings = settings
         self.lsof_enabled = lsof_enabled
         self._lock = threading.Lock()
+        self._scan_lock = threading.Lock()
         self._snapshot: ScanSnapshot | None = None
         self._metadata_cache: dict[int, tuple[float, ProcessMetadata | None]] = {}
 
@@ -160,7 +160,19 @@ class PortScanner:
         with self._lock:
             return self._snapshot
 
+    def snapshot_or_scan(self) -> ScanSnapshot:
+        snapshot = self.latest()
+        if snapshot is not None:
+            return snapshot
+        return self.scan()
+
     def scan(self) -> ScanSnapshot:
+        # Serialize full scans: scheduler and API requests may race, and
+        # running psutil+lsof concurrently only adds system load.
+        with self._scan_lock:
+            return self._scan()
+
+    def _scan(self) -> ScanSnapshot:
         errors: list[str] = []
         bindings: list[PortBinding] = []
         psutil_failed = False
@@ -378,12 +390,3 @@ class PortScanner:
             ancestors.append(parent)
             current = parent.pid
         return ancestors
-
-
-def process_command_preview(command: str | None) -> list[str]:
-    if not command:
-        return []
-    try:
-        return shlex.split(command)
-    except ValueError:
-        return [command]

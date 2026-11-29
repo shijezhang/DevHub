@@ -9,32 +9,25 @@ from app.core.database import Database
 from app.core.errors import ConflictError, NotFoundError, ValidationError
 from app.core.logging import get_logger
 from app.core.time import seconds_since, utcnow
-from app.domain import (
-    ServiceStatus,
-    parse_management_mode,
-    parse_service_status,
-)
+from app.domain import ServiceStatus, parse_management_mode
 from app.models.service import Service
 from app.models.service_runtime import ServiceRuntime
 from app.repositories.event_repository import EventRepository
 from app.repositories.service_repository import ServiceRepository
 from app.schemas.common import HealthCheckResult
-from app.schemas.monitoring import (
-    PortBindingView,
-    PortsResponse,
-    ServiceMetricsView,
-)
+from app.schemas.monitoring import PortsResponse
 from app.schemas.service import (
-    RuntimeView,
     ServiceCreate,
     ServiceDetail,
     ServiceListItem,
     ServiceUpdate,
 )
 from app.services.keychain_manager import KeychainManager
+from app.services.port_attribution import attribute_ports
 from app.services.port_scanner import PortBinding, PortScanner
-from app.services.process_tree import collect_tree, resolve_process
+from app.services.process_tree import resolve_process
 from app.services.resource_monitor import ResourceMonitor
+from app.services.service_views import metrics_view, port_view, runtime_view
 from app.services.start_config import auto_start_problem, inspect_start_config
 
 logger = get_logger("devhub.registry")
@@ -213,7 +206,13 @@ class ServiceRegistry:
         snapshot = self.scanner.latest()
         with self.db.session() as session:
             services = ServiceRepository(session).list_services()
-        return [self._to_list_item(service, snapshot) for service in services]
+        attribution = attribute_ports(
+            services, snapshot.bindings if snapshot is not None else []
+        )
+        return [
+            self._to_list_item(service, attribution.ports_for(service.id))
+            for service in services
+        ]
 
     def detail(self, service_id: str) -> ServiceDetail:
         snapshot = self.scanner.latest()
@@ -221,7 +220,10 @@ class ServiceRegistry:
             service = ServiceRepository(session).get(service_id)
             if service is None:
                 raise NotFoundError("服务不存在或已被删除。")
-        item = self._to_list_item(service, snapshot)
+        attribution = attribute_ports(
+            [service], snapshot.bindings if snapshot is not None else []
+        )
+        item = self._to_list_item(service, attribution.ports_for(service.id))
         return ServiceDetail(
             **item.model_dump(),
             command=service.command,
@@ -237,21 +239,16 @@ class ServiceRegistry:
         snapshot = self.scanner.latest() or self.scanner.scan()
         with self.db.session() as session:
             services = ServiceRepository(session).list_services()
-        attribution: dict[int, tuple[str, str]] = {}
-        for service in services:
-            runtime = service.runtime
-            if runtime is None or runtime.pid is None:
-                continue
-            for pid in self._service_pids(runtime):
-                attribution[pid] = (service.id, service.name)
-        bindings: list[PortBindingView] = []
+        attribution = attribute_ports(services, snapshot.bindings)
+        bindings = []
         for binding in snapshot.bindings:
-            service_id = None
-            service_name = None
-            if binding.pid is not None and binding.pid in attribution:
-                service_id, service_name = attribution[binding.pid]
+            owner = attribution.owner_for(binding)
             bindings.append(
-                self._port_view(binding, service_id=service_id, service_name=service_name)
+                port_view(
+                    binding,
+                    service_id=owner[0] if owner else None,
+                    service_name=owner[1] if owner else None,
+                )
             )
         return PortsResponse(
             bindings=bindings, scanned_at=snapshot.scanned_at, errors=snapshot.errors
@@ -307,46 +304,23 @@ class ServiceRegistry:
         if problem:
             raise ValidationError(problem)
 
-    def _to_list_item(self, service: Service, snapshot) -> ServiceListItem:
+    def _to_list_item(
+        self, service: Service, ports: tuple[PortBinding, ...]
+    ) -> ServiceListItem:
         runtime = service.runtime
-        if runtime is None:
-            runtime_view = RuntimeView(status=ServiceStatus.STOPPED)
-            status = ServiceStatus.STOPPED
-        else:
-            status = parse_service_status(runtime.status)
-            runtime_view = RuntimeView(
-                status=status,
-                pid=runtime.pid,
-                process_create_time=runtime.process_create_time,
-                pgid=runtime.pgid,
-                process_uid=runtime.process_uid,
-                started_at=runtime.started_at,
-                last_exit_code=runtime.last_exit_code,
-                last_error=runtime.last_error,
-                last_seen_at=runtime.last_seen_at,
-            )
-        ports = (
-            self._ports_for(runtime, snapshot, service.name)
-            if runtime is not None
-            else []
-        )
+        runtime_schema = runtime_view(runtime)
+        status = runtime_schema.status
+        ports_view = [
+            port_view(binding, service_id=service.id, service_name=service.name)
+            for binding in ports
+        ]
         metrics = self.monitor.get_service_metrics(service.id)
-        metrics_view = None
         if status not in (
             ServiceStatus.RUNNING,
             ServiceStatus.STARTING,
             ServiceStatus.STOPPING,
         ):
             metrics = None
-        if metrics is not None:
-            metrics_view = ServiceMetricsView(
-                cpu_percent=metrics.cpu_percent,
-                memory_rss_bytes=metrics.memory_rss_bytes,
-                process_count=metrics.process_count,
-                connection_count=metrics.connection_count,
-                connections_limited=metrics.connections_limited,
-                sampled_at=metrics.sampled_at,
-            )
         uptime = (
             seconds_since(runtime.started_at)
             if runtime is not None
@@ -369,61 +343,10 @@ class ServiceRegistry:
             expected_ports=service.expected_ports,
             project_path=service.project_path,
             working_directory=service.working_directory,
-            runtime=runtime_view,
-            metrics=metrics_view,
-            ports=ports,
+            runtime=runtime_schema,
+            metrics=metrics_view(metrics),
+            ports=ports_view,
             uptime_seconds=uptime,
-        )
-
-    def _ports_for(
-        self, runtime: ServiceRuntime, snapshot, service_name: str
-    ) -> list[PortBindingView]:
-        if snapshot is None or runtime.pid is None:
-            return []
-        service_pids = self._service_pids(runtime)
-        if not service_pids:
-            return []
-        result: list[PortBindingView] = []
-        for binding in snapshot.bindings:
-            if binding.pid not in service_pids or binding.is_devhub:
-                continue
-            result.append(
-                self._port_view(
-                    binding, service_id=runtime.service_id, service_name=service_name
-                )
-            )
-        return result
-
-    @staticmethod
-    def _service_pids(runtime: ServiceRuntime) -> set[int]:
-        """All visible process IDs in the service's process tree."""
-        if runtime.pid is None:
-            return set()
-        main = resolve_process(runtime.pid, runtime.process_create_time)
-        if main is None:
-            return set()
-        return {record.pid for record in collect_tree(main)}
-
-    @staticmethod
-    def _port_view(
-        binding: PortBinding,
-        service_id: str | None = None,
-        service_name: str | None = None,
-    ) -> PortBindingView:
-        return PortBindingView(
-            protocol=binding.protocol,
-            local_address=binding.local_address,
-            port=binding.port,
-            pid=binding.pid,
-            process_name=binding.process_name,
-            process_create_time=binding.process_create_time,
-            command=binding.command,
-            ppid=binding.ppid,
-            cwd=binding.cwd,
-            uid=binding.uid,
-            is_devhub=binding.is_devhub,
-            service_id=service_id,
-            service_name=service_name,
         )
 
     def _delete_secrets_quietly(self, service_id: str, keys: list[str]) -> None:

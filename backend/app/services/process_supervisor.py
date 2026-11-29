@@ -36,7 +36,8 @@ from app.repositories.service_repository import ServiceRepository
 from app.schemas.monitoring import ProcessNode
 from app.services.keychain_manager import KeychainManager
 from app.services.log_manager import LogManager
-from app.services.port_scanner import PortBinding, PortScanner
+from app.services.port_attribution import ports_by_pid
+from app.services.port_scanner import PortScanner
 from app.services.process_tree import (
     collect_tree,
     command_fingerprint,
@@ -46,6 +47,7 @@ from app.services.process_tree import (
     resolve_process,
 )
 from app.services.resource_monitor import ResourceMonitor
+from app.services.service_views import process_nodes
 from app.services.settings_service import AppSettingsService
 from app.services.start_config import inspect_start_config
 
@@ -338,7 +340,7 @@ class ProcessSupervisor:
         return changes
 
     def processes_for(self, service_id: str) -> list[ProcessNode]:
-        service, runtime = self._load(service_id)
+        _service, runtime = self._load(service_id)
         if runtime.pid is None:
             return []
         main = resolve_process(runtime.pid, runtime.process_create_time)
@@ -346,48 +348,12 @@ class ProcessSupervisor:
             return []
         records = collect_tree(main)
         metrics = self.monitor.get_service_metrics(service_id)
-        binding_ports: dict[int, set[int]] = {}
         snapshot = self.scanner.latest()
-        if snapshot is not None:
-            for binding in snapshot.bindings:
-                if binding.pid is not None:
-                    binding_ports.setdefault(binding.pid, set()).add(binding.port)
-        nodes: list[ProcessNode] = []
-        for record in records:
-            nodes.append(
-                ProcessNode(
-                    pid=record.pid,
-                    ppid=record.ppid,
-                    name=record.name,
-                    cmdline=record.command,
-                    cpu_percent=(
-                        metrics.process_cpu.get(record.pid, 0.0)
-                        if metrics is not None
-                        else 0.0
-                    ),
-                    memory_rss_bytes=record.rss,
-                    ports=sorted(binding_ports.get(record.pid, set())),
-                    create_time=record.create_time,
-                    depth=record.depth,
-                )
-            )
-        return nodes
-
-    def service_ports(self, service_id: str, runtime: ServiceRuntime) -> list[PortBinding]:
-        snapshot = self.scanner.latest()
-        if snapshot is None or runtime.pid is None:
-            return []
-        result: list[PortBinding] = []
-        for binding in snapshot.bindings:
-            if binding.pid != runtime.pid:
-                continue
-            if binding.process_create_time is not None and runtime.process_create_time is not None:
-                if abs(binding.process_create_time - runtime.process_create_time) > 0.05:
-                    continue
-            if binding.is_devhub:
-                continue
-            result.append(binding)
-        return result
+        return process_nodes(
+            records,
+            metrics,
+            ports_by_pid(snapshot.bindings if snapshot is not None else []),
+        )
 
     # ------------------------------------------------------------------ start
     def _start(self, service_id: str) -> OperationOutcome:
@@ -789,7 +755,7 @@ class ProcessSupervisor:
         expected_ports = service.expected_ports
         if not expected_ports:
             return
-        snapshot = self.scanner.latest() or self.scanner.scan()
+        snapshot = self.scanner.snapshot_or_scan()
         for port in expected_ports:
             for binding in snapshot.bindings:
                 if binding.port != port:

@@ -6,6 +6,7 @@ from app.core.config import Settings
 from app.core.database import Database
 from app.core.realtime import RealtimeHub
 from app.core.scheduler import Scheduler
+from app.services.dashboard_service import DashboardService
 from app.services.discovery_engine import DiscoveryEngine
 from app.services.keychain_manager import KeychainManager
 from app.services.log_manager import LogManager
@@ -28,6 +29,7 @@ class Container:
     supervisor: ProcessSupervisor
     discovery: DiscoveryEngine
     registry: ServiceRegistry
+    dashboard: DashboardService
     hub: RealtimeHub
     scheduler: Scheduler
 
@@ -51,6 +53,7 @@ def build_container(
     )
     discovery = DiscoveryEngine(db, scanner, settings_service)
     registry = ServiceRegistry(db, scanner, monitor, keychain)
+    dashboard = DashboardService(db, registry, monitor, scanner)
     hub = RealtimeHub()
     scheduler = Scheduler(
         db=db,
@@ -73,6 +76,7 @@ def build_container(
         supervisor=supervisor,
         discovery=discovery,
         registry=registry,
+        dashboard=dashboard,
         hub=hub,
         scheduler=scheduler,
     )

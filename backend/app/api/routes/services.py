@@ -17,6 +17,7 @@ from app.schemas.service import (
     ServiceUpdate,
     StopRequest,
 )
+from app.services.service_views import metrics_view_or_empty
 
 router = APIRouter(prefix="/services", tags=["services"])
 
@@ -186,17 +187,7 @@ def service_metrics(
     service_id: str, container: Container = Depends(get_container)
 ) -> ServiceMetricsView:
     container.registry.detail(service_id)
-    metrics = container.monitor.get_service_metrics(service_id)
-    if metrics is None:
-        return ServiceMetricsView()
-    return ServiceMetricsView(
-        cpu_percent=metrics.cpu_percent,
-        memory_rss_bytes=metrics.memory_rss_bytes,
-        process_count=metrics.process_count,
-        connection_count=metrics.connection_count,
-        connections_limited=metrics.connections_limited,
-        sampled_at=metrics.sampled_at,
-    )
+    return metrics_view_or_empty(container.monitor.get_service_metrics(service_id))
 
 
 @router.post("/{service_id}/health-check", response_model=HealthCheckResult)

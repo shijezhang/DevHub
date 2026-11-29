@@ -10,12 +10,12 @@ from app.core.realtime import RealtimeHub
 from app.core.time import iso_z, utcnow
 from app.repositories.event_repository import EventRepository
 from app.repositories.service_repository import ServiceRepository
-from app.schemas.monitoring import ServiceMetricsView
 from app.services.discovery_engine import DiscoveryEngine
 from app.services.port_scanner import PortScanner
 from app.services.process_supervisor import ProcessSupervisor
 from app.services.resource_monitor import ResourceMonitor, ServiceTarget
 from app.services.service_registry import ServiceRegistry
+from app.services.service_views import metrics_view
 from app.services.settings_service import AppSettingsService
 
 logger = get_logger("devhub.scheduler")
@@ -170,14 +170,9 @@ class Scheduler:
         result = await asyncio.to_thread(self.monitor.sample, targets, bindings)
 
         for service_id, metrics in result.services.items():
-            view = ServiceMetricsView(
-                cpu_percent=metrics.cpu_percent,
-                memory_rss_bytes=metrics.memory_rss_bytes,
-                process_count=metrics.process_count,
-                connection_count=metrics.connection_count,
-                connections_limited=metrics.connections_limited,
-                sampled_at=metrics.sampled_at,
-            )
+            view = metrics_view(metrics)
+            if view is None:
+                continue
             await self.hub.broadcast(
                 {
                     "type": "metrics.update",

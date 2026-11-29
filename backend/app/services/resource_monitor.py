@@ -65,10 +65,6 @@ class ResourceMonitor:
         with self._lock:
             return self._service_metrics.get(service_id)
 
-    def all_service_metrics(self) -> dict[str, ServiceMetrics]:
-        with self._lock:
-            return dict(self._service_metrics)
-
     def get_system_metrics(self) -> SystemMetrics:
         with self._lock:
             return SystemMetrics(**vars(self._system_metrics))
