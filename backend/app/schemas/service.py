@@ -3,9 +3,10 @@ from __future__ import annotations
 import os
 import re
 from datetime import datetime
+from typing import Annotated
 from urllib.parse import urlparse
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import AfterValidator, Field, model_validator
 
 from app.schemas.common import APIModel, ManagementMode, ServiceStatus
 from app.schemas.monitoring import PortBindingView, ProcessNode, ServiceMetricsView
@@ -13,7 +14,41 @@ from app.schemas.monitoring import PortBindingView, ProcessNode, ServiceMetricsV
 ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-def _normalize_path(value: str | None) -> str | None:
+# --------------------------------------------------------------------------
+# Field normalization.  ServiceCreate and ServiceUpdate share these types so a
+# rule cannot drift between the two endpoints.
+# --------------------------------------------------------------------------
+
+
+def _name(value: str) -> str:
+    value = value.strip()
+    if not value:
+        raise ValueError("name must not be blank")
+    return value
+
+
+def _name_optional(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return _name(value)
+
+
+def _text(value: str) -> str:
+    return value.strip()
+
+
+def _text_optional(value: str | None) -> str | None:
+    return value.strip() if value is not None else None
+
+
+def _command(value: str | None) -> str | None:
+    if value is None:
+        return None
+    value = value.strip()
+    return value or None
+
+
+def _path(value: str | None) -> str | None:
     if value is None:
         return None
     value = value.strip()
@@ -25,7 +60,7 @@ def _normalize_path(value: str | None) -> str | None:
     return os.path.normpath(expanded)
 
 
-def _normalize_url(value: str | None) -> str | None:
+def _url(value: str | None) -> str | None:
     if value is None:
         return None
     value = value.strip()
@@ -37,85 +72,87 @@ def _normalize_url(value: str | None) -> str | None:
     return value
 
 
-def _validate_env_keys(env: dict[str, str]) -> dict[str, str]:
-    for key in env:
+def _tags(value: list[str]) -> list[str]:
+    result: list[str] = []
+    for tag in value:
+        tag = tag.strip()
+        if tag and tag not in result:
+            result.append(tag)
+    return result
+
+
+def _tags_optional(value: list[str] | None) -> list[str] | None:
+    return None if value is None else _tags(value)
+
+
+def _ports(value: list[int]) -> list[int]:
+    result: list[int] = []
+    for port in value:
+        if not 1 <= port <= 65535:
+            raise ValueError(f"port out of range: {port}")
+        if port not in result:
+            result.append(port)
+    return result
+
+
+def _ports_optional(value: list[int] | None) -> list[int] | None:
+    return None if value is None else _ports(value)
+
+
+def _validate_env_keys(value: dict[str, str]) -> dict[str, str]:
+    for key in value:
         if not ENV_KEY_RE.match(key):
             raise ValueError(f"invalid environment variable name: {key!r}")
-    return env
+    return value
+
+
+def _env_optional(value: dict[str, str] | None) -> dict[str, str] | None:
+    return None if value is None else _validate_env_keys(value)
+
+
+def _secret_delete(value: list[str] | None) -> list[str] | None:
+    if value is None:
+        return None
+    result: list[str] = []
+    for key in value:
+        if not ENV_KEY_RE.match(key):
+            raise ValueError(f"invalid environment variable name: {key!r}")
+        if key not in result:
+            result.append(key)
+    return result
+
+
+ServiceName = Annotated[str, AfterValidator(_name)]
+OptionalServiceName = Annotated[str | None, AfterValidator(_name_optional)]
+TrimmedText = Annotated[str, AfterValidator(_text)]
+OptionalTrimmedText = Annotated[str | None, AfterValidator(_text_optional)]
+OptionalCommand = Annotated[str | None, AfterValidator(_command)]
+OptionalPath = Annotated[str | None, AfterValidator(_path)]
+OptionalHttpUrl = Annotated[str | None, AfterValidator(_url)]
+Tags = Annotated[list[str], AfterValidator(_tags)]
+OptionalTags = Annotated[list[str] | None, AfterValidator(_tags_optional)]
+Ports = Annotated[list[int], AfterValidator(_ports)]
+OptionalPorts = Annotated[list[int] | None, AfterValidator(_ports_optional)]
+EnvMap = Annotated[dict[str, str], AfterValidator(_validate_env_keys)]
+OptionalEnvMap = Annotated[dict[str, str] | None, AfterValidator(_env_optional)]
+OptionalSecretDelete = Annotated[list[str] | None, AfterValidator(_secret_delete)]
 
 
 class ServiceCreate(APIModel):
-    name: str = Field(min_length=1, max_length=120)
-    description: str = ""
-    category: str = Field(default="", max_length=64)
-    tags: list[str] = Field(default_factory=list)
-    project_path: str | None = None
-    working_directory: str | None = None
-    command: str | None = None
-    expected_ports: list[int] = Field(default_factory=list)
-    web_url: str | None = None
-    health_check_url: str | None = None
+    name: ServiceName = Field(min_length=1, max_length=120)
+    description: TrimmedText = ""
+    category: TrimmedText = Field(default="", max_length=64)
+    tags: Tags = Field(default_factory=list)
+    project_path: OptionalPath = None
+    working_directory: OptionalPath = None
+    command: OptionalCommand = None
+    expected_ports: Ports = Field(default_factory=list)
+    web_url: OptionalHttpUrl = None
+    health_check_url: OptionalHttpUrl = None
     auto_start: bool = False
     management_mode: ManagementMode = ManagementMode.MANAGED
-    env: dict[str, str] = Field(default_factory=dict)
-    secret_env: dict[str, str] = Field(default_factory=dict)
-
-    @field_validator("name")
-    @classmethod
-    def _trim_name(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("name must not be blank")
-        return value
-
-    @field_validator("description", "category")
-    @classmethod
-    def _trim_text(cls, value: str) -> str:
-        return value.strip()
-
-    @field_validator("command")
-    @classmethod
-    def _trim_command(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        value = value.strip()
-        return value or None
-
-    @field_validator("project_path", "working_directory")
-    @classmethod
-    def _paths(cls, value: str | None) -> str | None:
-        return _normalize_path(value)
-
-    @field_validator("web_url", "health_check_url")
-    @classmethod
-    def _urls(cls, value: str | None) -> str | None:
-        return _normalize_url(value)
-
-    @field_validator("tags")
-    @classmethod
-    def _tags(cls, value: list[str]) -> list[str]:
-        result: list[str] = []
-        for tag in value:
-            tag = tag.strip()
-            if tag and tag not in result:
-                result.append(tag)
-        return result
-
-    @field_validator("expected_ports")
-    @classmethod
-    def _ports(cls, value: list[int]) -> list[int]:
-        result: list[int] = []
-        for port in value:
-            if not 1 <= port <= 65535:
-                raise ValueError(f"port out of range: {port}")
-            if port not in result:
-                result.append(port)
-        return result
-
-    @field_validator("env", "secret_env")
-    @classmethod
-    def _env(cls, value: dict[str, str]) -> dict[str, str]:
-        return _validate_env_keys(value)
+    env: EnvMap = Field(default_factory=dict)
+    secret_env: EnvMap = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _auto_start_requires_config(self) -> "ServiceCreate":
@@ -125,98 +162,20 @@ class ServiceCreate(APIModel):
 
 
 class ServiceUpdate(APIModel):
-    name: str | None = Field(default=None, min_length=1, max_length=120)
-    description: str | None = None
-    category: str | None = Field(default=None, max_length=64)
-    tags: list[str] | None = None
-    project_path: str | None = None
-    working_directory: str | None = None
-    command: str | None = None
-    expected_ports: list[int] | None = None
-    web_url: str | None = None
-    health_check_url: str | None = None
+    name: OptionalServiceName = Field(default=None, min_length=1, max_length=120)
+    description: OptionalTrimmedText = None
+    category: OptionalTrimmedText = Field(default=None, max_length=64)
+    tags: OptionalTags = None
+    project_path: OptionalPath = None
+    working_directory: OptionalPath = None
+    command: OptionalCommand = None
+    expected_ports: OptionalPorts = None
+    web_url: OptionalHttpUrl = None
+    health_check_url: OptionalHttpUrl = None
     auto_start: bool | None = None
-    env: dict[str, str] | None = None
-    secret_env: dict[str, str] | None = None
-    secret_env_delete: list[str] | None = None
-
-    @field_validator("name")
-    @classmethod
-    def _trim_name(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        value = value.strip()
-        if not value:
-            raise ValueError("name must not be blank")
-        return value
-
-    @field_validator("description", "category")
-    @classmethod
-    def _trim_text(cls, value: str | None) -> str | None:
-        return value.strip() if value is not None else None
-
-    @field_validator("command")
-    @classmethod
-    def _trim_command(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        value = value.strip()
-        return value or None
-
-    @field_validator("project_path", "working_directory")
-    @classmethod
-    def _paths(cls, value: str | None) -> str | None:
-        return _normalize_path(value)
-
-    @field_validator("web_url", "health_check_url")
-    @classmethod
-    def _urls(cls, value: str | None) -> str | None:
-        return _normalize_url(value)
-
-    @field_validator("tags")
-    @classmethod
-    def _tags(cls, value: list[str] | None) -> list[str] | None:
-        if value is None:
-            return None
-        result: list[str] = []
-        for tag in value:
-            tag = tag.strip()
-            if tag and tag not in result:
-                result.append(tag)
-        return result
-
-    @field_validator("expected_ports")
-    @classmethod
-    def _ports(cls, value: list[int] | None) -> list[int] | None:
-        if value is None:
-            return None
-        result: list[int] = []
-        for port in value:
-            if not 1 <= port <= 65535:
-                raise ValueError(f"port out of range: {port}")
-            if port not in result:
-                result.append(port)
-        return result
-
-    @field_validator("env", "secret_env")
-    @classmethod
-    def _env(cls, value: dict[str, str] | None) -> dict[str, str] | None:
-        if value is None:
-            return None
-        return _validate_env_keys(value)
-
-    @field_validator("secret_env_delete")
-    @classmethod
-    def _secret_delete(cls, value: list[str] | None) -> list[str] | None:
-        if value is None:
-            return None
-        result: list[str] = []
-        for key in value:
-            if not ENV_KEY_RE.match(key):
-                raise ValueError(f"invalid environment variable name: {key!r}")
-            if key not in result:
-                result.append(key)
-        return result
+    env: OptionalEnvMap = None
+    secret_env: OptionalEnvMap = None
+    secret_env_delete: OptionalSecretDelete = None
 
 
 class RuntimeView(APIModel):
