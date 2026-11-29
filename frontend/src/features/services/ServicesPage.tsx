@@ -31,7 +31,7 @@ import {
   Skeleton,
 } from "@/components/ui/feedback";
 import { Input, Select } from "@/components/ui/input";
-import { StatusBadge, statusLabel } from "@/components/ui/status-badge";
+import { StatusBadge, statusLabel } from "@/components/status-badge";
 import { useDevHub, useRealtimeEvent } from "@/context/DevHubContext";
 import { useToast } from "@/context/ToastContext";
 import { serviceUptimeSeconds } from "@/lib/service-state";

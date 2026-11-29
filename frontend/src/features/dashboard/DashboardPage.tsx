@@ -20,7 +20,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { EmptyState, ErrorState, Skeleton } from "@/components/ui/feedback";
-import { StatusBadge } from "@/components/ui/status-badge";
+import { StatusBadge } from "@/components/status-badge";
 import { useDevHub, useRealtimeEvent } from "@/context/DevHubContext";
 import {
   countActivePorts,

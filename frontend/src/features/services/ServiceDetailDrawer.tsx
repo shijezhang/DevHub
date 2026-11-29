@@ -33,7 +33,7 @@ import {
 import { EmptyState, ErrorState, Skeleton } from "@/components/ui/feedback";
 import { Select } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
-import { StatusBadge } from "@/components/ui/status-badge";
+import { StatusBadge } from "@/components/status-badge";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useDevHub, useRealtimeEvent } from "@/context/DevHubContext";
