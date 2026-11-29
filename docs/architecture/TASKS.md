@@ -19,10 +19,11 @@
 | G-11 | 建立后端分层 AST 检查与前端架构检查 | DONE | test_architecture / check:arch |
 | G-12 | 修复重复配置 logging handler 泄漏 | DONE | 多 App 测试 |
 | G-13 | Service JSON 字段统一安全解码 | DONE | 单元测试 |
+| G-14 | ServiceCreate/ServiceUpdate 字段归一化复用同一实现 | DONE | pytest |
+| G-15 | 服务详情抽屉与 Discovery 页面组件拆分 | DONE | build + E2E |
 
 ## 待确认（需要产品决策）
 
-| G-14 | ServiceCreate/ServiceUpdate 字段归一化复用同一实现 | DONE | pytest |
 | ID | 事项 | 影响 | 默认建议 |
 |---|---|---|---|
 | P-01 | Managed 服务主进程退出但进程组成员仍存活时，停止操作当前标记为 STOPPED 而不清组。是否改为继续按记录的 PGID 清理残留组？ | 行为变更、可能误杀；需明确产品语义 | 先记录并保持现状；如需改变，应增加“服务组仍存活”状态与二次确认 |

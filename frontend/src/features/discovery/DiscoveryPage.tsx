@@ -6,9 +6,8 @@ import {
   RefreshCw,
   ScanLine,
   ShieldAlert,
-  Terminal,
 } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "@/api/client";
 import { RECONNECTED_EVENT, REALTIME_EVENTS } from "@/api/events";
@@ -16,29 +15,19 @@ import type {
   ClaimPayload,
   DiscoveryCandidate,
   DiscoveryResponse,
-  PortBinding,
 } from "@/api/types";
 import { PageHeader } from "@/components/layout/Layout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardHeader } from "@/components/ui/card";
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-} from "@/components/ui/dialog";
-import {
-  EmptyState,
-  ErrorState,
-  InlineError,
-  Skeleton,
-} from "@/components/ui/feedback";
-import { Input, Label, Textarea } from "@/components/ui/input";
+import { Card } from "@/components/ui/card";
+import { EmptyState, ErrorState, Skeleton } from "@/components/ui/feedback";
 import { useDevHub, useRealtimeEvent } from "@/context/DevHubContext";
 import { useToast } from "@/context/ToastContext";
 import { useApiData } from "@/hooks/useApiData";
-import { endpoint, formatTime, relativeTime } from "@/lib/utils";
+import { formatTime } from "@/lib/utils";
+import { CandidateCard } from "./CandidateCard";
+import { ClaimDialog } from "./ClaimDialog";
+import { OtherPortsTable } from "./OtherPortsTable";
 
 export function DiscoveryPage() {
   const { refreshServices, lastScanAt } = useDevHub();
@@ -249,272 +238,5 @@ export function DiscoveryPage() {
         onSubmit={handleClaim}
       />
     </div>
-  );
-}
-
-function CandidateCard({
-  candidate,
-  dismissing,
-  onClaim,
-  onDismiss,
-}: {
-  candidate: DiscoveryCandidate;
-  dismissing: boolean;
-  onClaim: () => void;
-  onDismiss: () => void;
-}) {
-  return (
-    <Card className="flex flex-col p-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-sm font-medium text-slate-100">{candidate.name}</h3>
-        <Badge variant="violet">候选</Badge>
-        <span className="ml-auto font-mono text-[11px] text-slate-500">
-          PID {candidate.pid}
-        </span>
-      </div>
-
-      <div className="mt-2 flex flex-wrap gap-1.5">
-        {candidate.ports.map((port) => (
-          <span
-            key={port}
-            className="rounded border border-accent/20 bg-accent/[0.06] px-1.5 py-0.5 font-mono text-[11px] text-accent-soft"
-          >
-            :{port}
-          </span>
-        ))}
-        <span className="rounded border border-white/[0.07] bg-white/[0.03] px-1.5 py-0.5 text-[10px] text-slate-500">
-          {candidate.process_name || "未知进程"}
-        </span>
-      </div>
-
-      <dl className="mt-3 space-y-1.5 text-[11px]">
-        <div className="flex gap-2">
-          <dt className="w-14 shrink-0 text-slate-600">项目</dt>
-          <dd className="min-w-0 truncate font-mono text-slate-400" title={candidate.project_path ?? ""}>
-            {candidate.project_path || "未匹配开发目录"}
-          </dd>
-        </div>
-        <div className="flex gap-2">
-          <dt className="w-14 shrink-0 text-slate-600">工作目录</dt>
-          <dd className="min-w-0 truncate font-mono text-slate-400" title={candidate.cwd ?? ""}>
-            {candidate.cwd || "不可见"}
-          </dd>
-        </div>
-        <div className="flex gap-2">
-          <dt className="w-14 shrink-0 text-slate-600">命令</dt>
-          <dd
-            className="min-w-0 truncate font-mono text-slate-500"
-            title={candidate.command}
-          >
-            {candidate.command || "—"}
-          </dd>
-        </div>
-      </dl>
-
-      <div className="mt-3 flex items-center gap-2 border-t border-white/[0.05] pt-3">
-        <span className="text-[10px] text-slate-600">
-          发现于 {relativeTime(candidate.discovered_at)}
-        </span>
-        <div className="ml-auto flex items-center gap-2">
-          <Button variant="ghost" size="sm" onClick={onDismiss} loading={dismissing}>
-            忽略
-          </Button>
-          <Button variant="primary" size="sm" onClick={onClaim}>
-            认领
-          </Button>
-        </div>
-      </div>
-    </Card>
-  );
-}
-
-function OtherPortsTable({ ports }: { ports: PortBinding[] }) {
-  if (!ports.length) {
-    return (
-      <Card className="mt-2">
-        <EmptyState
-          icon={Terminal}
-          title="没有其他监听端口"
-          description="当前扫描到的监听端口都属于已登记服务或候选服务。"
-          className="py-8"
-        />
-      </Card>
-    );
-  }
-  return (
-    <Card className="mt-2 overflow-hidden">
-      <CardHeader
-        title="其他 TCP LISTEN"
-        description="系统或其他用户的进程。DevHub 不会把它们加入候选。"
-      />
-      <div className="overflow-x-auto">
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th>端点</th>
-              <th>进程</th>
-              <th>PID</th>
-              <th>命令</th>
-            </tr>
-          </thead>
-          <tbody>
-            {ports.map((port) => (
-              <tr key={`${port.local_address}:${port.port}:${port.pid}`}>
-                <td className="font-mono text-[11px] text-slate-300">
-                  {endpoint(port.local_address, port.port)}
-                </td>
-                <td>
-                  <span className="flex items-center gap-2 text-[11px]">
-                    {port.process_name || "—"}
-                    {port.pid === null ? <Badge variant="muted">信息受限</Badge> : null}
-                  </span>
-                </td>
-                <td className="font-mono text-[11px] text-slate-500">
-                  {port.pid ?? "—"}
-                </td>
-                <td className="max-w-[360px] truncate font-mono text-[11px] text-slate-500" title={port.command ?? ""}>
-                  {port.command || "—"}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </Card>
-  );
-}
-
-function ClaimDialog({
-  candidate,
-  onOpenChange,
-  onSubmit,
-}: {
-  candidate: DiscoveryCandidate | null;
-  onOpenChange: (open: boolean) => void;
-  onSubmit: (payload: ClaimPayload) => Promise<void>;
-}) {
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
-  const [category, setCategory] = useState("");
-  const [tags, setTags] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
-
-  useEffect(() => {
-    if (!candidate) return;
-    setName(candidate.name);
-    setDescription("");
-    setCategory("");
-    setTags("");
-    setError(null);
-  }, [candidate]);
-
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    if (!candidate) return;
-    if (!name.trim()) {
-      setError("服务名称不能为空。");
-      return;
-    }
-    setPending(true);
-    setError(null);
-    try {
-      await onSubmit({
-        name: name.trim(),
-        description: description.trim() || undefined,
-        category: category.trim() || undefined,
-        tags: tags
-          .split(/[,，]/)
-          .map((tag) => tag.trim())
-          .filter(Boolean),
-      });
-    } catch (submitError) {
-      setError(submitError instanceof Error ? submitError.message : "认领失败");
-    } finally {
-      setPending(false);
-    }
-  }
-
-  return (
-    <Dialog open={candidate !== null} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader
-          title="认领候选服务"
-          description="认领会登记一个 Adopted Service。DevHub 不会自动执行候选进程的命令。"
-        />
-        {candidate ? (
-          <form onSubmit={(event) => void submit(event)} className="space-y-4">
-            <div className="rounded-lg border border-white/[0.07] bg-ink-900/60 p-3 text-[11px] text-slate-500">
-              <div className="flex flex-wrap gap-x-4 gap-y-1">
-                <span>
-                  PID <span className="font-mono text-slate-300">{candidate.pid}</span>
-                </span>
-                <span>
-                  端口{" "}
-                  <span className="font-mono text-slate-300">
-                    {candidate.ports.length ? candidate.ports.join(", ") : "—"}
-                  </span>
-                </span>
-              </div>
-              <p className="mt-1 break-all font-mono text-slate-500">{candidate.command}</p>
-            </div>
-
-            <div>
-              <Label htmlFor="claim-name">服务名称 *</Label>
-              <Input
-                id="claim-name"
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                maxLength={120}
-                required
-              />
-            </div>
-            <div>
-              <Label htmlFor="claim-description">描述</Label>
-              <Textarea
-                id="claim-description"
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-                rows={2}
-              />
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <Label htmlFor="claim-category">分类</Label>
-                <Input
-                  id="claim-category"
-                  value={category}
-                  onChange={(event) => setCategory(event.target.value)}
-                  placeholder="backend"
-                />
-              </div>
-              <div>
-                <Label htmlFor="claim-tags">标签（逗号分隔）</Label>
-                <Input
-                  id="claim-tags"
-                  value={tags}
-                  onChange={(event) => setTags(event.target.value)}
-                />
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-[11px] leading-relaxed text-slate-500">
-              认领不会补齐启动命令。若之后希望通过 DevHub 重启，需要在服务配置中自行保存可执行的启动命令和工作目录。
-            </div>
-
-            <InlineError message={error} />
-
-            <DialogFooter>
-              <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
-                取消
-              </Button>
-              <Button type="submit" variant="primary" loading={pending}>
-                确认认领
-              </Button>
-            </DialogFooter>
-          </form>
-        ) : null}
-      </DialogContent>
-    </Dialog>
   );
 }
