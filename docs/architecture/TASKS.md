@@ -11,8 +11,8 @@
 | G-03 | Service 写入所有权收敛到 Registry（ADR-002） | PLANNED | Discovery/API 测试 |
 | G-04 | 端口归属单一实现（ADR-003） | DONE | 子进程端口测试 |
 | G-05 | Dashboard 聚合下沉（ADR-004） | DONE | Dashboard API 测试 |
-| G-06 | 实时事件契约集中（ADR-005） | PLANNED | 事件契约测试 |
-| G-07 | 调度器移动到服务层（ADR-006） | PLANNED | 全量 pytest |
+| G-06 | 实时事件契约集中（ADR-005） | DONE | 事件契约测试 |
+| G-07 | 调度器移动到服务层（ADR-006） | DONE | 全量 pytest |
 | G-08 | 前端派生状态集中（ADR-007） | PLANNED | tsc 构建 + E2E |
 | G-09 | 脚本公共逻辑抽取（ADR-008） | PLANNED | bash -n + E2E |
 | G-10 | 删除死代码与重复实现 | PLANNED | rg + pytest |

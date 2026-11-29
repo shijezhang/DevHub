@@ -84,6 +84,13 @@ DEV_COMMAND_PATTERNS = (
 )
 
 
+@dataclass(frozen=True)
+class DiscoverySync:
+    response: DiscoveryResponse
+    added: tuple[DiscoveryCandidate, ...]
+    removed: tuple[str, ...]
+
+
 @dataclass
 class CandidateData:
     id: str
@@ -316,6 +323,7 @@ class DiscoveryEngine:
         self.settings_service = settings_service
         self.current_uid = os.getuid() if current_uid is None else current_uid
         self._dismissed: set[str] = set()
+        self._known_ids: set[str] = set()
         self._lock = threading.Lock()
 
     def build(self) -> DiscoveryResponse:
@@ -340,6 +348,25 @@ class DiscoveryEngine:
             scanned_at=snapshot.scanned_at,
             scan_errors=snapshot.errors,
             dev_directories=settings.dev_directories,
+        )
+
+    def sync(self) -> DiscoverySync:
+        """Build candidates and report changes since the previous sync call."""
+        response = self.build()
+        current_ids = {candidate.id for candidate in response.candidates}
+        with self._lock:
+            added_ids = current_ids - self._known_ids
+            removed_ids = self._known_ids - current_ids
+            self._known_ids = current_ids
+        added = tuple(
+            candidate
+            for candidate in response.candidates
+            if candidate.id in added_ids
+        )
+        return DiscoverySync(
+            response=response,
+            added=added,
+            removed=tuple(sorted(removed_ids)),
         )
 
     def claim(self, candidate_id: str, request: ClaimRequest) -> str:

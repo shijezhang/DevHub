@@ -5,7 +5,6 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import get_container
 from app.container import Container
-from app.core.time import iso_z, utcnow
 from app.schemas.common import HealthCheckResult, ManagementMode
 from app.schemas.monitoring import ActionResult, LogResponse, ServiceMetricsView
 from app.schemas.service import (
@@ -17,15 +16,14 @@ from app.schemas.service import (
     ServiceUpdate,
     StopRequest,
 )
+from app.services.realtime_events import (
+    service_deleted,
+    service_updated,
+    status_changed,
+)
 from app.services.service_views import metrics_view_or_empty
 
 router = APIRouter(prefix="/services", tags=["services"])
-
-
-async def _broadcast(container: Container, event_type: str, data: dict) -> None:
-    await container.hub.broadcast(
-        {"type": event_type, "timestamp": iso_z(utcnow()), "data": data}
-    )
 
 
 @router.get("", response_model=list[ServiceListItem])
@@ -38,7 +36,7 @@ async def create_service(
     payload: ServiceCreate, container: Container = Depends(get_container)
 ) -> ServiceDetail:
     detail = await run_in_threadpool(container.registry.create, payload)
-    await _broadcast(container, "service.updated", {"service_id": detail.id})
+    await container.hub.broadcast(service_updated(detail.id))
     return detail
 
 
@@ -56,7 +54,7 @@ async def update_service(
     container: Container = Depends(get_container),
 ) -> ServiceDetail:
     detail = await run_in_threadpool(container.registry.update, service_id, payload)
-    await _broadcast(container, "service.updated", {"service_id": service_id})
+    await container.hub.broadcast(service_updated(service_id))
     return detail
 
 
@@ -65,7 +63,7 @@ async def delete_service(
     service_id: str, container: Container = Depends(get_container)
 ) -> Response:
     await run_in_threadpool(container.registry.delete, service_id)
-    await _broadcast(container, "service.deleted", {"service_id": service_id})
+    await container.hub.broadcast(service_deleted(service_id))
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -74,14 +72,8 @@ async def start_service(
     service_id: str, container: Container = Depends(get_container)
 ) -> ActionResult:
     outcome = await run_in_threadpool(container.supervisor.start, service_id)
-    await _broadcast(
-        container,
-        "service.status_changed",
-        {
-            "service_id": outcome.service_id,
-            "status": outcome.status,
-            "message": outcome.message,
-        },
+    await container.hub.broadcast(
+        status_changed(outcome.service_id, outcome.status, outcome.message)
     )
     return ActionResult(
         service_id=outcome.service_id,
@@ -104,14 +96,8 @@ async def stop_service(
         confirm=request.confirm,
         force=request.force,
     )
-    await _broadcast(
-        container,
-        "service.status_changed",
-        {
-            "service_id": outcome.service_id,
-            "status": outcome.status,
-            "message": outcome.message,
-        },
+    await container.hub.broadcast(
+        status_changed(outcome.service_id, outcome.status, outcome.message)
     )
     return ActionResult(
         service_id=outcome.service_id,
@@ -131,14 +117,8 @@ async def restart_service(
     outcome = await run_in_threadpool(
         container.supervisor.restart, service_id, confirm=request.confirm
     )
-    await _broadcast(
-        container,
-        "service.status_changed",
-        {
-            "service_id": outcome.service_id,
-            "status": outcome.status,
-            "message": outcome.message,
-        },
+    await container.hub.broadcast(
+        status_changed(outcome.service_id, outcome.status, outcome.message)
     )
     return ActionResult(
         service_id=outcome.service_id,

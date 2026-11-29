@@ -5,9 +5,9 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import get_container
 from app.container import Container
-from app.core.time import iso_z, utcnow
 from app.schemas.discovery import ClaimRequest, DiscoveryResponse, ScanResponse
 from app.schemas.service import ServiceDetail
+from app.services.realtime_events import service_updated
 
 router = APIRouter(prefix="/discovery", tags=["discovery"])
 
@@ -32,13 +32,7 @@ async def claim_candidate(
         container.discovery.claim, candidate_id, request
     )
     detail = await run_in_threadpool(container.registry.detail, service_id)
-    await container.hub.broadcast(
-        {
-            "type": "service.updated",
-            "timestamp": iso_z(utcnow()),
-            "data": {"service_id": service_id},
-        }
-    )
+    await container.hub.broadcast(service_updated(service_id))
     return detail
 
 

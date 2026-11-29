@@ -46,7 +46,7 @@ from app.services.process_tree import (
     process_uid,
     resolve_process,
 )
-from app.services.resource_monitor import ResourceMonitor
+from app.services.resource_monitor import ResourceMonitor, ServiceTarget
 from app.services.service_views import process_nodes
 from app.services.settings_service import AppSettingsService
 from app.services.start_config import inspect_start_config
@@ -338,6 +338,23 @@ class ProcessSupervisor:
                     StatusChange(service.id, service.name, runtime.status, None)
                 )
         return changes
+
+    def monitor_targets(self) -> list[ServiceTarget]:
+        targets: list[ServiceTarget] = []
+        with self.db.session() as session:
+            for service in ServiceRepository(session).list_services():
+                runtime = service.runtime
+                if runtime is None or runtime.pid is None:
+                    continue
+                targets.append(
+                    ServiceTarget(
+                        service_id=service.id,
+                        pid=runtime.pid,
+                        process_create_time=runtime.process_create_time,
+                        status=runtime.status,
+                    )
+                )
+        return targets
 
     def processes_for(self, service_id: str) -> list[ProcessNode]:
         _service, runtime = self._load(service_id)
