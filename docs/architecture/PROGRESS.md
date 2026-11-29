@@ -23,6 +23,13 @@
 | B8 | Schema 创建/更新校验归一化 | DONE | 46 passed / ruff | 2af8fb7 |
 | B9 | 前端详情/发现组件拆分 | DONE | build + 5 E2E | 8d9fab0 |
 | B10 | 文档同步与最终验证 | DONE | 54 pytest / ruff / build / 5 E2E / start.sh 冒烟 / 独立复审 | 49d8094 |
+| B11 | 并发认领串行化与事务内二次检查 | DONE | 并发 pytest | 82b08f1 |
+| B12 | Managed 残留进程组识别与停止清理 | DONE | 生命周期 pytest | 3d3ebd2 |
+| B13 | 权限受限 UNKNOWN 状态与拒绝未校验操作 | DONE | 进程状态/API pytest | 64a0b63 |
+| B14 | Vitest 前端派生逻辑单测 | DONE | 9 项单测 | eb07e4f |
+| B15 | ECharts 按需加载与入口分包 | DONE | build 453/495 KB | 9ac016f |
+| B16 | OpenAPI 路径/方法/DTO 契约测试 | DONE | 2 项契约测试 | 1d312d9 |
+| B17 | 后续事项文档同步与最终验证 | DONE | 61 pytest / 9 单测 / 5 E2E / 冒烟 | 本次提交 |
 
 > Commit 列在对应提交后填写；最终提交中保留本表。
 
@@ -34,8 +41,22 @@
   承担；前端 Dashboard 的运行态判断改用 `service-state.isServiceRunning`。
 - 已补测试：Scheduler 扫描/采样循环（事件序列与 payload）、`DiscoveryEngine.sync` 的 added/removed、
   Dashboard top-resources/events API、未知服务子资源 404、Processes Tab E2E。
-- 保留事项：并发认领会话可能为同一候选创建重复 Adopted Service（既有竞态，O-06），
-  本轮不改数据库约束；重复登记时端口归属只取最后一个服务。
+- 保留事项：并发认领重复登记由 B11 的串行化与事务内二次检查修复；跨进程/多实例的数据库唯一约束
+  仍记录为 O-06 残余边界。
+
+## 后续事项完成（2026-11-30）
+
+- O-06：认领在单后端内串行化，并在事务内二次检查 `(pid, create_time)`；并发请求只创建一条登记。
+  跨进程/多实例仍需数据库唯一约束，保留为 O-06 残余边界。
+- P-01：Managed 主进程退出但进程组有存活成员时，reconcile 保留身份并标记 ERROR，启动/删除被拒绝；
+  停止按 PGID 先 SIGTERM、再按需 SIGKILL 清理残留组。
+- P-02：`inspect_process` 区分 ALIVE/GONE/ACCESS_DENIED/IDENTITY_CHANGED；权限受限进入 UNKNOWN，
+  启动/停止/删除拒绝未校验操作，UI 对 UNKNOWN 禁用删除。
+- P-03：维持 V1.0 不引入 OpenAPI → TypeScript 代码生成；新增 API 路径/方法/关键 DTO 契约测试。
+- O-01：Vitest 9 项覆盖 service-state 与 dashboard 派生。
+- O-02：NetworkChart 改为 React.lazy；入口 453.86 KB，图表 chunk 495.28 KB。
+
+最终验证：61 后端 pytest、ruff、9 前端单测、`check:arch` + build、5 E2E、start.sh 冒烟均通过。
 
 ## 每批闭环定义
 

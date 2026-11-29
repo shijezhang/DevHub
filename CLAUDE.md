@@ -14,9 +14,10 @@ DevHub V1.0 已实现：macOS 本地 Web 应用，FastAPI + React，监听 `127.
 ./scripts/setup.sh                 # 安装依赖、迁移数据库、构建前端
 ./start.sh                         # 生产模式：迁移 + uvicorn，打开浏览器
 ./scripts/dev.sh                   # Vite 5173 + FastAPI reload 8765
-.venv/bin/python -m pytest backend/app/tests                 # 后端 54 项（含架构约束）
+.venv/bin/python -m pytest backend/app/tests                 # 后端 61 项（含架构约束）
 .venv/bin/python -m pytest "backend/app/tests/test_process_lifecycle.py::test_identity_mismatch_blocks_termination" -v
 cd frontend && npm run check:arch  # 前端分层/事件/依赖方向检查
+cd frontend && npm run test:unit   # 前端派生逻辑单测（9 项）
 cd frontend && npm run build       # check:arch + tsc -b + Vite 构建
 cd frontend && npm run test:e2e    # Playwright 5 项；自动构建 + 临时数据目录后端
 cd frontend && npx playwright test e2e/devhub.spec.ts:35 --reporter=list  # 单条 E2E
@@ -32,7 +33,7 @@ uvx ruff check backend             # Python 静态检查（配置在 backend/pyp
 
 - **PortScanner**：psutil TCP 扫描；macOS 无 root 时 `psutil.net_connections` 通常被拒，自动回退 `lsof`。扫描快照存内存，供 Discovery/Registry/Monitor 复用。进程元信息有短期缓存；扫描串行化。
 - **DiscoveryEngine**：只读候选生产者：基于快照 + 开发目录 + 进程祖先（跳过 shell）+ 命令特征生成候选；不写数据库、不启停进程；忽略只存在内存；`sync()` 提供候选差异。认领由 ServiceRegistry 执行。
-- **ProcessSupervisor**：唯一执行进程操作的模块。启动用 `Popen(argv, shell=False, start_new_session=True)`；stdout/stderr 接到独立 **log pump 进程**（`app/log_pump.py`），由泵完成轮转，DevHub 退出不会破坏服务管道。负责 PGID/UID/命令指纹记录、停止/重启、后端重启恢复、auto-start；`monitor_targets()` 提供采样身份。
+- **ProcessSupervisor**：唯一执行进程操作的模块。启动用 `Popen(argv, shell=False, start_new_session=True)`；stdout/stderr 接到独立 **log pump 进程**（`app/log_pump.py`），由泵完成轮转，DevHub 退出不会破坏服务管道。负责 PGID/UID/命令指纹记录、停止/重启、后端重启恢复、auto-start；`monitor_targets()` 提供采样身份；主进程退出但进程组仍存活时保留身份并要求停止清理；权限不足无法确认身份时进入 UNKNOWN 并拒绝未校验操作。
 - **ResourceMonitor**：每轮聚合服务进程树 CPU（按逻辑核归一化为 0–100）、RSS、进程数、连接数；整机网络吞吐来自 `net_io_counters` 差值。指标只在内存。
 - **ServiceRegistry**：Service 配置与登记的唯一写者（创建、认领、更新、软删除、事件），视图组装与 Keychain 协调；健康检查仍在此。端口归属委托 `port_attribution`。
 - **DashboardService**：Dashboard summary/top-resources/最近事件聚合，路由只做 HTTP 映射。
@@ -56,8 +57,8 @@ uvx ruff check backend             # Python 静态检查（配置在 backend/pyp
 - 运行状态以后端真实进程为准，前端不得伪造；界面按钮必须有真实行为；不使用静态假数据。
 - 删除 Service 只软删除登记并移除 runtime，不终止进程；运行中服务拒绝删除。
 - 日志只对 Managed 可靠采集；Adopted 显示无法读取原始终端输出的说明。
-- 单一所有权：Service 配置只由 ServiceRegistry 写，进程操作只在 ProcessSupervisor，Discovery 只读，Scheduler 不直接访问存储。
-- 上述分层、状态字面量、进程 API 边界与前后端事件契约由 `backend/app/tests/test_architecture.py` 和 `frontend npm run check:arch` 强制执行。
+- 单一所有权：Service 配置只由 ServiceRegistry 写，进程操作只在 ProcessSupervisor，Discovery 只读，Scheduler 不直接访问存储；并发认领在单后端内串行化。
+- 上述分层、状态字面量、进程 API 边界、前后端事件契约与 API 路径/方法由 `test_architecture.py`、`test_openapi_contract.py` 和 `frontend npm run check:arch` 强制执行。
 - V1.0 不扩展：无 Docker/K8s、Project 多级管理、远程/账号/云同步、菜单栏/LaunchAgent、进程级网络字节、长期历史、插件系统。
 
 ## 测试约定

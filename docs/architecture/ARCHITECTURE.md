@@ -35,7 +35,8 @@ core → 第三方库与标准库（不得导入 app.api / app.services / app.re
 | TCP LISTEN 快照 | `PortScanner` | 只有它能创建 `ScanSnapshot`；其他模块通过 `latest()` / `snapshot_or_scan()` 读取 |
 | Discovery 候选与本次忽略 | `DiscoveryEngine` | 只读生成候选；不写数据库、不启动进程 |
 | Service 配置与登记 | `ServiceRegistry` | 服务创建、认领、更新、软删除、事件；唯一写 `services` 配置的模块 |
-| 运行身份与生命周期 | `ProcessSupervisor` | 唯一执行 `Popen`、`os.kill*`、身份校验、恢复、auto-start 的模块 |
+| 运行身份与生命周期 | `ProcessSupervisor` | 唯一执行 `Popen`、`os.kill*`、身份校验、恢复、auto-start、残留进程组清理的模块 |
+| 进程状态判定 | `services/process_tree.py` | `inspect_process` 区分存活/退出/权限不足/PID 复用；不得把权限错误当作已退出 |
 | 资源指标快照 | `ResourceMonitor` | 进程树 CPU/RSS/连接数与整机吞吐 |
 | 全局设置 | `AppSettingsService` | 缓存 + `app_settings` 持久化 |
 | 端口归属 | `services/port_attribution.py` | 基于服务进程树与 PID/create_time 计算；其他模块不得自行实现 |
@@ -71,10 +72,13 @@ REST 请求
 
 - 前端不维护与后端冲突的运行状态；`services` 列表是唯一权威，WebSocket 指标是覆盖层。
 - 终止操作只存在于 `ProcessSupervisor`；PID 必须与 create_time 联合校验；Managed 另校验 PGID，
-  Adopted 另校验 UID 与命令行指纹。
+  Adopted 另校验 UID 与命令行指纹。权限不足、无法确认身份时状态为 UNKNOWN，禁止未校验的启动/停止/删除。
+- Managed 主进程退出但记录的进程组仍有成员时，保留运行身份、标记 ERROR，并由停止操作按 PGID 清理残留组；
+  删除与重新启动在该状态下被拒绝。
 - 端口归属按服务进程树计算，并在扫描结果带 create_time 时校验一致性；不得只看主 PID。
 - 启动命令校验只有 `services/start_config.py` 一个实现；API 校验只做输入形状，不做文件系统判断。
 - 同一语义只有一份 JSON 编解码：`Service` 模型暴露只读属性，损坏数据回退为空集合。
+- 并发认领在单后端进程内串行化并在事务内二次检查；跨进程/多实例需要数据库唯一约束（见 O-06）。
 - 扫描快照、指标、候选不落库；SQLite 只存配置、运行身份、事件、设置。
 - 敏感值只进 Keychain；任何日志、API 响应、数据文件不得出现明文。
 
@@ -82,6 +86,7 @@ REST 请求
 
 - `src/api/client.ts` 是唯一调用 `fetch` 的模块；`src/api/types.ts` 是唯一 API 类型来源。
 - `src/api/events.ts` 是实时事件名的唯一前端来源，与后端 `EVENT_TYPES` 由契约测试比对。
+- ECharts 图表通过 `React.lazy` 按需加载，入口包与图表包分离。
 - `src/context/DevHubContext.tsx` 是唯一创建 WebSocket 的模块。
 - `src/lib/` 不依赖 React 组件与 API 客户端；`src/components/ui/` 只放通用原语，不依赖业务 API。
 - 领域组件放在 `src/components/`（例如 `status-badge.tsx`），不放入 `ui/`。
@@ -99,6 +104,7 @@ REST 请求
 - 启动配置解析（`shlex.split`）只在 `start_config.py` 与 Discovery 的只读命令展示中。
 - Discovery 不依赖持久化；Scheduler 不直接访问数据库/模型/仓库。
 - 前端 `api/events.ts` 的事件集合与后端 `EVENT_TYPES` 完全一致。
+- `test_openapi_contract.py` 锁定 V1.0 API 路径、HTTP 方法与关键 DTO 字段。
 
 `frontend/scripts/check-architecture.mjs` 检查：
 

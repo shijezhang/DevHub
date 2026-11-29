@@ -92,11 +92,12 @@ V1.0 的目标：日常开发中只打开 DevHub，就能知道本机开发服�
 ## 测试
 
 ```bash
-# 后端单元/集成测试（54 项，含架构约束）
+# 后端单元/集成测试（61 项，含架构约束与 API 契约）
 .venv/bin/python -m pytest backend/app/tests
 
-# 前端架构检查与生产构建
+# 前端架构检查、派生逻辑单测与生产构建
 cd frontend && npm run check:arch
+cd frontend && npm run test:unit   # 9 项
 cd frontend && npm run build
 
 # 关键前端流程 Playwright 测试（5 项；自动构建并启动临时后端）
@@ -135,7 +136,8 @@ FastAPI (app/main.py)
 - WebSocket 推送指标、端口快照（含各服务进程树端口归属）、状态变化与事件；前端断线自动重连并重新拉取快照。端口每 3 秒扫描，资源每 2 秒采样，频率集中配置。
 - Managed 服务通过独立进程组管理；stdout/stderr 交给 detached log pump，避免 DevHub 退出破坏服务输出管道。
 - 端口归属按服务**进程树**计算（主进程及可确认子进程），并校验扫描到的 create_time；实现集中在 `services/port_attribution.py`。
-- 分层、状态字面量、进程 API 边界和前后端事件契约由架构测试与 `npm run check:arch` 强制执行。
+- Managed 主进程退出但进程组仍有成员时，保留运行身份并标记 ERROR，停止操作会先 SIGTERM、再按需 SIGKILL 清理残留组；权限不足无法确认进程身份时进入 UNKNOWN，启动/停止/删除均拒绝未校验操作。
+- 分层、状态字面量、进程 API 边界、前后端事件契约和 API 路径/方法由架构测试、OpenAPI 契约测试与 `npm run check:arch` 强制执行。
 
 工程结构与决策见 [`docs/architecture/`](docs/architecture/)，更多实现约定见 [`CLAUDE.md`](CLAUDE.md)，产品基准见 [`docs/DevHub_V1.0_PRD_Technical_Design.md`](docs/DevHub_V1.0_PRD_Technical_Design.md)。
 

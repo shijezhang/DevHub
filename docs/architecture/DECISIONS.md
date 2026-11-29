@@ -84,6 +84,8 @@
 - 决策：`frontend/src/api/types.ts` 手工维护，作为前端唯一契约来源；后端 schemas 为权威。
   通过契约测试校验事件名与关键响应字段，减少漂移。
 - 后果：新增字段需要同步两处；换取零额外工具链。若未来契约扩大，再单独立项引入生成。
+- 2026-11-30 复核（P-03）：维持不引入代码生成。新增 `test_openapi_contract.py` 锁定 API 路径、方法与
+  关键 DTO 字段；避免生成类型对 Pydantic 可选字段的语义偏差和额外构建链。
 
 ## ADR-010 保留后端 Dashboard 聚合接口
 
@@ -123,3 +125,40 @@
   禁止导入数据库/模型/仓库；进程 API 文件白名单；前端事件集合与后端比对。前端检查同时限制
   `fetch`/`WebSocket`/事件字面量位置。
 - 后果：违规改动会在 pytest 或 `npm run build` 阶段失败；新增基础设施需要显式更新白名单。
+
+## ADR-014 认领在单后端内串行化
+
+- 状态：已采纳
+- 背景：两个并发认领请求可能同时通过“进程仍存活”检查，为同一进程创建两条 Adopted Service 登记；
+  重复登记还会让端口归属只落到最后一个服务。
+- 决策：`ServiceRegistry` 使用进程内锁串行化认领，并在写入事务内用 `registered_processes()` 二次检查
+  目标 `(pid, create_time)` 身份。DevHub 的既定运行方式是单后端/单数据目录。
+- 后果：同一进程不会被并发登记两次；跨进程或多实例共享数据库仍需数据库唯一约束，记录为 O-06 残余项。
+
+## ADR-015 进程状态显式区分权限不足与退出
+
+- 状态：已采纳
+- 背景：`get_process()` 把 `AccessDenied` 折叠为 `None`，reconcile 会把无权读取的进程当成已退出，
+  从而错误地清除运行身份并允许删除/重启。
+- 决策：`process_tree.inspect_process()` 返回 `ALIVE` / `GONE` / `ACCESS_DENIED` / `IDENTITY_CHANGED`。
+  reconcile 遇到 `ACCESS_DENIED` 时进入 UNKNOWN 并保留身份；启动、停止、删除遇到无法校验的身份时拒绝操作；
+  UI 对 UNKNOWN 禁用删除。
+- 后果：macOS 权限受限时用户看到 UNKNOWN 而不是伪造的 STOPPED；需要重新获得权限后刷新状态。
+
+## ADR-016 Managed 残留进程组由停止操作清理
+
+- 状态：已采纳
+- 背景：Managed 主进程退出后，子进程可能留在同一独立进程组；原实现直接标记 STOPPED 并清除 PGID，
+  导致残留进程失去管理。
+- 决策：reconcile 检测到主进程退出但记录 PGID 仍有非僵尸成员时，保留身份并标记 ERROR；
+  启动/删除在该状态被拒绝；停止操作按记录 PGID 先 SIGTERM、等待后再按需 SIGKILL，成功后清除身份。
+  进程组存活期间内核不会复用该 PGID。
+- 后果：残留组可见且可清理，不再静默遗留；用户必须显式停止服务完成清理。
+
+## ADR-017 前端派生逻辑单测与图表按需加载
+
+- 状态：已采纳
+- 背景：`service-state`/`dashboard` 规则此前只靠 E2E 间接覆盖；ECharts 让入口包接近 950 KB。
+- 决策：引入 Vitest（固定版本）覆盖运行态、按钮可用性、uptime、端口去重、合计与排行；
+  `NetworkChart` 通过 `React.lazy` 独立成 chunk。
+- 后果：派生规则可在毫秒级回归；入口 JS 降至约 454 KB，图表 chunk 约 495 KB 按需加载。
