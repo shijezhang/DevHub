@@ -1,0 +1,28 @@
+.DS_Store
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/test-results/
+frontend/playwright-report/
+*.tsbuildinfo
+
+# Local runtime data
+data/*
+!data/.gitkeep
+*.log
+
+# Local tooling / secrets
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
