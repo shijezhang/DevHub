@@ -145,7 +145,36 @@ E2E 使用 `scripts/e2e-server.sh` 启动独立临时数据目录，`afterEach` 
 
 ## 已知非阻塞问题
 
-- Vite 构建提示单 chunk 超过 500 KB（主要来自 ECharts）。本地应用无网络传输压力，未强制代码拆分。
+- ECharts 图表已改为按需加载：入口 JS 约 454 KB，图表独立 chunk 约 495 KB，Vite 不再提示超大 chunk。
 - Discovery 候选识别包含命令行特征启发式：在未配置开发目录时，其他项目中的 node/python 监听进程也可能成为候选；用户可忽略或认领前核对。
 - 服务健康检查仅支持简单 HTTP(S) GET，不提供自动重启。
 - 前端未实现批量启停（PRD 非必需）。
+
+## 2026-11-30 架构治理复核
+
+验证环境沿用上文 macOS 26.6 / Apple Silicon。本轮重构未改变产品范围、API 路径、数据库结构或
+安全边界；以下为当前工作树的复验结果。
+
+- 后端：`pytest backend/app/tests` 共 61 项通过（原 34 项 + 领域规则、端口归属、调度器循环、
+  Dashboard API、并发认领、残留进程组、UNKNOWN 状态、OpenAPI 契约与架构约束测试）。
+- 静态检查：`uvx ruff check backend` 通过。
+- 前端：`npm run check:arch` 通过；`npm run test:unit` 9 项通过（Vitest，覆盖 service-state/dashboard 派生）；
+  `npm run build` 通过（入口 JS 453.86 KB / gzip 142.25 KB，NetworkChart 495.28 KB / gzip 168.06 KB，按需加载）。
+- E2E：`npm run test:e2e` 5 项通过（10.9s），覆盖 Dashboard/导航/懒加载图表、WebSocket 重连、
+  Settings 持久化、Discovery 扫描、Managed 服务创建→启动→进程树→日志→停止→删除。
+- 启动脚本：`DEVHUB_DATA_DIR=<临时目录> DEVHUB_NO_OPEN=1 ./start.sh` 冒烟通过；健康检查 200、
+  根路径返回构建后的前端、SQLite 与日志目录正确创建、SIGINT 退出码 0。
+- 迁移：`devhub_migrate` 在全新临时数据目录执行成功。
+- 脚本语法：`bash -n` 覆盖 `start.sh`、`scripts/setup.sh`、`scripts/dev.sh`、`scripts/e2e-server.sh`、
+  `scripts/lib.sh`。
+- 架构与契约：`test_architecture.py` 检查分层方向、进程 API 白名单、状态/模式字面量、启动配置解析、
+  Discovery/Scheduler 存储边界与前后端事件契约；`test_openapi_contract.py` 检查 API 路径/方法与关键 DTO；
+  `check:arch` 检查前端依赖方向、fetch/WebSocket 位置与事件字面量。
+- 行为验证：并发认领只创建一条 Adopted 登记；Managed 主进程退出但子进程存活时，reconcile 标记 ERROR 并拒绝
+  删除，停止后残留进程组被清理；模拟权限不足时状态进入 UNKNOWN，启动/停止/删除均拒绝未经身份校验的操作。
+
+已知交互收敛（非功能缺失）：详情抽屉的 Processes/Logs 状态在切换 Tab 时重置，离开 Tab 即停止
+后台轮询；日志行数选择与自动刷新开关不再跨 Tab 保留。
+
+O-06 的残余边界：并发保护是进程内锁，适用于 DevHub 单后端/单数据目录的既定运行方式；若未来支持
+多实例共享数据库，需要增加数据库唯一约束。

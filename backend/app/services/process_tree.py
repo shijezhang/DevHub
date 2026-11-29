@@ -2,9 +2,17 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Iterable
 
 import psutil
+
+
+class ProcessState(str, Enum):
+    ALIVE = "ALIVE"
+    GONE = "GONE"
+    ACCESS_DENIED = "ACCESS_DENIED"
+    IDENTITY_CHANGED = "IDENTITY_CHANGED"
 
 
 @dataclass
@@ -45,6 +53,40 @@ def identity_matches(proc: psutil.Process, expected_create_time: float | None) -
     return abs(actual - expected_create_time) <= 0.05
 
 
+def inspect_process(
+    pid: int | None, expected_create_time: float | None
+) -> ProcessState:
+    """Classify a process without collapsing permission errors into "gone"."""
+    if pid is None:
+        return ProcessState.GONE
+    try:
+        proc = psutil.Process(pid)
+        try:
+            create_time = proc.create_time()
+        except (psutil.NoSuchProcess, psutil.ZombieProcess):
+            return ProcessState.GONE
+        except psutil.AccessDenied:
+            return ProcessState.ACCESS_DENIED
+        if (
+            expected_create_time is not None
+            and abs(create_time - expected_create_time) > 0.05
+        ):
+            return ProcessState.IDENTITY_CHANGED
+        try:
+            status = proc.status()
+        except (psutil.NoSuchProcess, psutil.ZombieProcess):
+            return ProcessState.GONE
+        except psutil.AccessDenied:
+            return ProcessState.ACCESS_DENIED
+        if status in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
+            return ProcessState.GONE
+        return ProcessState.ALIVE
+    except (psutil.NoSuchProcess, psutil.ZombieProcess, ValueError):
+        return ProcessState.GONE
+    except psutil.AccessDenied:
+        return ProcessState.ACCESS_DENIED
+
+
 def resolve_process(pid: int | None, expected_create_time: float | None) -> psutil.Process | None:
     if pid is None:
         return None
@@ -65,6 +107,40 @@ def process_uid(proc: psutil.Process) -> int | None:
 
 def command_fingerprint(cmdline: Iterable[str]) -> str:
     return " ".join(cmdline)
+
+
+def group_has_live_members(pgid: int) -> bool:
+    """True if the process group contains a non-zombie process.
+
+    A zombie group leader can keep a process group visible after it exited
+    (for example when the parent did not reap it). Treating that as alive
+    would trigger a pointless SIGKILL escalation.
+    """
+    try:
+        for proc in psutil.process_iter(["pid", "status"]):
+            try:
+                status = proc.info.get("status")
+                if status in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
+                    continue
+                if os.getpgid(proc.info["pid"]) == pgid:
+                    return True
+            except (
+                psutil.NoSuchProcess,
+                psutil.ZombieProcess,
+                psutil.AccessDenied,
+                ProcessLookupError,
+                TypeError,
+            ):
+                continue
+    except Exception:  # pragma: no cover - defensive
+        try:
+            os.killpg(pgid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+    return False
 
 
 def collect_tree(main: psutil.Process) -> list[ProcessRecord]:

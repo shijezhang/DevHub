@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import json
 import os
-import shlex
 import signal
 import subprocess
 import threading
@@ -16,7 +14,6 @@ import psutil
 from app.core.database import Database
 from app.core.errors import (
     ConflictError,
-    NotFoundError,
     ProcessIdentityError,
     ProcessOperationError,
     SecretStoreError,
@@ -24,24 +21,37 @@ from app.core.errors import (
 )
 from app.core.logging import get_logger
 from app.core.time import utcnow
+from app.domain import (
+    ACTIVE_SERVICE_STATUSES,
+    ManagementMode,
+    ServiceStatus,
+    parse_management_mode,
+    parse_service_status,
+)
 from app.models.service import Service
 from app.models.service_runtime import ServiceRuntime
 from app.repositories.event_repository import EventRepository
 from app.repositories.service_repository import ServiceRepository
-from app.schemas.monitoring import ProcessNode
+from app.schemas.monitoring import ActionResult, ProcessNode
 from app.services.keychain_manager import KeychainManager
 from app.services.log_manager import LogManager
-from app.services.port_scanner import PortBinding, PortScanner
+from app.services.port_attribution import ports_by_pid
+from app.services.port_scanner import PortScanner
 from app.services.process_tree import (
+    ProcessState,
     collect_tree,
     command_fingerprint,
     get_process,
+    group_has_live_members,
     identity_matches,
+    inspect_process,
     process_uid,
     resolve_process,
 )
-from app.services.resource_monitor import ResourceMonitor
+from app.services.resource_monitor import ResourceMonitor, ServiceTarget
+from app.services.service_views import process_nodes
 from app.services.settings_service import AppSettingsService
+from app.services.start_config import inspect_start_config
 
 logger = get_logger("devhub.supervisor")
 
@@ -56,6 +66,14 @@ class OperationOutcome:
     status: str
     message: str
     still_running: bool = False
+
+    def to_view(self) -> ActionResult:
+        return ActionResult(
+            service_id=self.service_id,
+            status=self.status,
+            message=self.message,
+            still_running=self.still_running,
+        )
 
 
 @dataclass
@@ -100,7 +118,12 @@ class ProcessSupervisor:
     def restart(self, service_id: str, confirm: bool = False) -> OperationOutcome:
         with self._operation(service_id, "restart"):
             service, runtime = self._load(service_id)
-            if service.management_mode == "ADOPTED" and not self._complete_config(service)[0]:
+            config = inspect_start_config(service.command, service.working_directory)
+            if (
+                parse_management_mode(service.management_mode)
+                == ManagementMode.ADOPTED
+                and not config.ok
+            ):
                 raise ConflictError(
                     "该外部服务没有完整的启动配置，无法重启；请先在配置中补充启动命令和工作目录。"
                 )
@@ -117,27 +140,53 @@ class ProcessSupervisor:
             for service in repo.list_services():
                 runtime = repo.ensure_runtime(service.id)
                 if runtime.pid is None:
-                    if runtime.status in ("RUNNING", "STARTING", "STOPPING", "UNKNOWN"):
-                        runtime.status = "STOPPED"
+                    if parse_service_status(runtime.status) in ACTIVE_SERVICE_STATUSES:
+                        runtime.status = ServiceStatus.STOPPED.value
                         runtime.last_seen_at = utcnow()
                         changes.append(
-                            StatusChange(service.id, service.name, "STOPPED", None)
+                            StatusChange(
+                                service.id,
+                                service.name,
+                                ServiceStatus.STOPPED.value,
+                                None,
+                            )
                         )
                     continue
-                proc = resolve_process(runtime.pid, runtime.process_create_time)
-                if proc is not None:
-                    if runtime.status != "RUNNING":
-                        runtime.status = "RUNNING"
+                state = inspect_process(
+                    runtime.pid, runtime.process_create_time
+                )
+                if state is ProcessState.ALIVE:
+                    if parse_service_status(runtime.status) != ServiceStatus.RUNNING:
+                        runtime.status = ServiceStatus.RUNNING.value
                         runtime.last_seen_at = utcnow()
                         changes.append(
-                            StatusChange(service.id, service.name, "RUNNING", None)
+                            StatusChange(
+                                service.id,
+                                service.name,
+                                ServiceStatus.RUNNING.value,
+                                None,
+                            )
                         )
+                elif state is ProcessState.ACCESS_DENIED:
+                    runtime.status = ServiceStatus.UNKNOWN.value
+                    runtime.last_error = (
+                        "无法读取进程身份（权限不足），无法确认服务状态。"
+                    )
+                    runtime.last_seen_at = utcnow()
+                    changes.append(
+                        StatusChange(
+                            service.id,
+                            service.name,
+                            ServiceStatus.UNKNOWN.value,
+                            runtime.last_error,
+                        )
+                    )
                 else:
                     exit_code = None
                     popen = self._processes.pop(service.id, None)
                     if popen is not None:
                         exit_code = popen.poll()
-                    runtime.status = "STOPPED"
+                    runtime.status = ServiceStatus.STOPPED.value
                     runtime.last_exit_code = exit_code
                     runtime.last_error = "DevHub 重启时未找到之前的运行进程。"
                     runtime.last_seen_at = utcnow()
@@ -148,7 +197,12 @@ class ProcessSupervisor:
                         service_id=service.id,
                     )
                     changes.append(
-                        StatusChange(service.id, service.name, "STOPPED", None)
+                        StatusChange(
+                            service.id,
+                            service.name,
+                            ServiceStatus.STOPPED.value,
+                            None,
+                        )
                     )
         changes.extend(self._auto_start_services())
         return changes
@@ -160,20 +214,30 @@ class ProcessSupervisor:
             candidates = [
                 service
                 for service in repo.list_services()
-                if service.auto_start and service.management_mode == "MANAGED"
+                if service.auto_start
+                and parse_management_mode(service.management_mode)
+                == ManagementMode.MANAGED
             ]
             candidate_ids = [service.id for service in candidates]
 
         for service_id in candidate_ids:
             try:
                 service, runtime = self._load(service_id)
-                if not service.auto_start or service.management_mode != "MANAGED":
-                    continue
-                if runtime.pid is not None and resolve_process(
-                    runtime.pid, runtime.process_create_time
+                if (
+                    not service.auto_start
+                    or parse_management_mode(service.management_mode)
+                    != ManagementMode.MANAGED
                 ):
                     continue
-                if not self._complete_config(service)[0]:
+                if runtime.pid is not None and inspect_process(
+                    runtime.pid, runtime.process_create_time
+                ) in (ProcessState.ALIVE, ProcessState.ACCESS_DENIED):
+                    continue
+                if self._has_residual_group(service, runtime):
+                    continue
+                if not inspect_start_config(
+                    service.command, service.working_directory
+                ).ok:
                     continue
                 outcome = self.start(service_id)
                 changes.append(
@@ -188,7 +252,7 @@ class ProcessSupervisor:
                         service_id=service_id,
                     )
                 changes.append(
-                    StatusChange(service_id, "", "ERROR", str(exc))
+                    StatusChange(service_id, "", ServiceStatus.ERROR.value, str(exc))
                 )
         return changes
 
@@ -205,16 +269,76 @@ class ProcessSupervisor:
                 if service.id in busy or runtime.pid is None:
                     continue
                 now = utcnow()
-                proc = get_process(runtime.pid)
-                if proc is not None and identity_matches(
-                    proc, runtime.process_create_time
-                ):
+                state = inspect_process(
+                    runtime.pid, runtime.process_create_time
+                )
+                if state is ProcessState.ALIVE:
                     runtime.last_seen_at = now
-                    if runtime.status == "UNKNOWN":
-                        runtime.status = "RUNNING"
+                    if parse_service_status(runtime.status) == ServiceStatus.UNKNOWN:
+                        runtime.status = ServiceStatus.RUNNING.value
                         runtime.last_error = None
                         changes.append(
-                            StatusChange(service.id, service.name, "RUNNING", None)
+                            StatusChange(
+                                service.id,
+                                service.name,
+                                ServiceStatus.RUNNING.value,
+                                None,
+                            )
+                        )
+                    continue
+
+                if state is ProcessState.ACCESS_DENIED:
+                    message = (
+                        "无法读取进程身份（权限不足），无法确认服务状态。"
+                    )
+                    previous = parse_service_status(runtime.status)
+                    previous_error = runtime.last_error
+                    runtime.status = ServiceStatus.UNKNOWN.value
+                    runtime.last_error = message
+                    runtime.last_seen_at = now
+                    if previous != ServiceStatus.UNKNOWN or previous_error != message:
+                        events.add(
+                            "service.identity_unverified",
+                            message,
+                            service_id=service.id,
+                            metadata={"pid": runtime.pid},
+                        )
+                        changes.append(
+                            StatusChange(
+                                service.id,
+                                service.name,
+                                ServiceStatus.UNKNOWN.value,
+                                message,
+                            )
+                        )
+                    continue
+
+                if state is ProcessState.GONE and self._has_residual_group(
+                    service, runtime
+                ):
+                    message = (
+                        "主进程已退出，但服务进程组仍有残留成员；"
+                        "请执行停止以清理。"
+                    )
+                    previous = parse_service_status(runtime.status)
+                    previous_error = runtime.last_error
+                    runtime.status = ServiceStatus.ERROR.value
+                    runtime.last_error = message
+                    runtime.last_seen_at = now
+                    if previous != ServiceStatus.ERROR or previous_error != message:
+                        events.add(
+                            "service.group_residual",
+                            message,
+                            service_id=service.id,
+                            metadata={"pgid": runtime.pgid},
+                        )
+                        changes.append(
+                            StatusChange(
+                                service.id,
+                                service.name,
+                                ServiceStatus.ERROR.value,
+                                message,
+                            )
                         )
                     continue
 
@@ -223,24 +347,27 @@ class ProcessSupervisor:
                 if popen is not None:
                     exit_code = popen.poll()
 
-                if runtime.status == "STOPPING":
-                    runtime.status = "STOPPED"
+                if parse_service_status(runtime.status) == ServiceStatus.STOPPING:
+                    runtime.status = ServiceStatus.STOPPED.value
                     runtime.last_seen_at = now
                     self._clear_identity(runtime)
                     changes.append(
-                        StatusChange(service.id, service.name, "STOPPED", None)
+                        StatusChange(
+                            service.id,
+                            service.name,
+                            ServiceStatus.STOPPED.value,
+                            None,
+                        )
                     )
                     continue
 
-                if runtime.status == "STOPPED":
+                if parse_service_status(runtime.status) == ServiceStatus.STOPPED:
                     self._clear_identity(runtime)
                     continue
 
-                if proc is not None and not identity_matches(
-                    proc, runtime.process_create_time
-                ):
+                if state is ProcessState.IDENTITY_CHANGED:
                     expected_create_time = runtime.process_create_time
-                    runtime.status = "STOPPED"
+                    runtime.status = ServiceStatus.STOPPED.value
                     runtime.last_error = (
                         "PID 已被系统复用或进程已被替换，已清除旧的运行记录。"
                     )
@@ -254,12 +381,21 @@ class ProcessSupervisor:
                         metadata={"expected_create_time": expected_create_time},
                     )
                     changes.append(
-                        StatusChange(service.id, service.name, "STOPPED", None)
+                        StatusChange(
+                            service.id,
+                            service.name,
+                            ServiceStatus.STOPPED.value,
+                            None,
+                        )
                     )
                     continue
 
                 failed = exit_code not in (None, 0)
-                runtime.status = "ERROR" if failed else "STOPPED"
+                runtime.status = (
+                    ServiceStatus.ERROR.value
+                    if failed
+                    else ServiceStatus.STOPPED.value
+                )
                 runtime.last_exit_code = exit_code
                 if failed:
                     runtime.last_error = f"服务进程已退出（退出码 {exit_code}）。"
@@ -284,8 +420,25 @@ class ProcessSupervisor:
                 )
         return changes
 
+    def monitor_targets(self) -> list[ServiceTarget]:
+        targets: list[ServiceTarget] = []
+        with self.db.session() as session:
+            for service in ServiceRepository(session).list_services():
+                runtime = service.runtime
+                if runtime is None or runtime.pid is None:
+                    continue
+                targets.append(
+                    ServiceTarget(
+                        service_id=service.id,
+                        pid=runtime.pid,
+                        process_create_time=runtime.process_create_time,
+                        status=runtime.status,
+                    )
+                )
+        return targets
+
     def processes_for(self, service_id: str) -> list[ProcessNode]:
-        service, runtime = self._load(service_id)
+        _service, runtime = self._load(service_id)
         if runtime.pid is None:
             return []
         main = resolve_process(runtime.pid, runtime.process_create_time)
@@ -293,67 +446,34 @@ class ProcessSupervisor:
             return []
         records = collect_tree(main)
         metrics = self.monitor.get_service_metrics(service_id)
-        binding_ports: dict[int, set[int]] = {}
         snapshot = self.scanner.latest()
-        if snapshot is not None:
-            for binding in snapshot.bindings:
-                if binding.pid is not None:
-                    binding_ports.setdefault(binding.pid, set()).add(binding.port)
-        nodes: list[ProcessNode] = []
-        for record in records:
-            nodes.append(
-                ProcessNode(
-                    pid=record.pid,
-                    ppid=record.ppid,
-                    name=record.name,
-                    cmdline=record.command,
-                    cpu_percent=(
-                        metrics.process_cpu.get(record.pid, 0.0)
-                        if metrics is not None
-                        else 0.0
-                    ),
-                    memory_rss_bytes=record.rss,
-                    ports=sorted(binding_ports.get(record.pid, set())),
-                    create_time=record.create_time,
-                    depth=record.depth,
-                )
-            )
-        return nodes
-
-    def service_ports(self, service_id: str, runtime: ServiceRuntime) -> list[PortBinding]:
-        snapshot = self.scanner.latest()
-        if snapshot is None or runtime.pid is None:
-            return []
-        result: list[PortBinding] = []
-        for binding in snapshot.bindings:
-            if binding.pid != runtime.pid:
-                continue
-            if binding.process_create_time is not None and runtime.process_create_time is not None:
-                if abs(binding.process_create_time - runtime.process_create_time) > 0.05:
-                    continue
-            if binding.is_devhub:
-                continue
-            result.append(binding)
-        return result
+        return process_nodes(
+            records,
+            metrics,
+            ports_by_pid(snapshot.bindings if snapshot is not None else []),
+        )
 
     # ------------------------------------------------------------------ start
     def _start(self, service_id: str) -> OperationOutcome:
         service, runtime = self._load(service_id)
 
-        complete, reason = self._complete_config(service)
-        if not complete:
-            raise ValidationError(reason)
-        try:
-            argv = shlex.split(service.command or "")
-        except ValueError as exc:
-            raise ValidationError(f"启动命令无法解析：{exc}") from exc
-        if not argv:
-            raise ValidationError("启动命令为空，无法启动服务。")
+        config = inspect_start_config(service.command, service.working_directory)
+        if not config.ok:
+            raise ValidationError(config.problem)
+        argv = list(config.argv)
 
-        if runtime.pid is not None and resolve_process(
-            runtime.pid, runtime.process_create_time
-        ):
-            raise ConflictError("服务当前已在运行，请刷新状态后重试。")
+        if runtime.pid is not None:
+            state = inspect_process(runtime.pid, runtime.process_create_time)
+            if state is ProcessState.ACCESS_DENIED:
+                raise ConflictError(
+                    "服务进程状态无法确认（权限不足），请刷新状态后重试。"
+                )
+            if state is ProcessState.ALIVE:
+                raise ConflictError("服务当前已在运行，请刷新状态后重试。")
+        if self._has_residual_group(service, runtime):
+            raise ConflictError(
+                "服务主进程已退出，但残留进程组仍在运行；请先执行停止以清理。"
+            )
 
         self._check_expected_port_conflicts(service)
 
@@ -445,11 +565,9 @@ class ProcessSupervisor:
         try:
             with self.db.session() as session:
                 repo = ServiceRepository(session)
-                stored = repo.get(service_id)
-                if stored is None:
-                    raise NotFoundError("服务不存在")
+                stored = repo.require(service_id)
                 runtime = repo.ensure_runtime(service_id)
-                runtime.status = "RUNNING"
+                runtime.status = ServiceStatus.RUNNING.value
                 runtime.pid = popen.pid
                 runtime.process_create_time = create_time
                 runtime.pgid = pgid
@@ -459,8 +577,11 @@ class ProcessSupervisor:
                 runtime.last_exit_code = None
                 runtime.last_error = None
                 runtime.last_seen_at = started_at
-                if stored.management_mode == "ADOPTED":
-                    stored.management_mode = "MANAGED"
+                if (
+                    parse_management_mode(stored.management_mode)
+                    == ManagementMode.ADOPTED
+                ):
+                    stored.management_mode = ManagementMode.MANAGED.value
                 EventRepository(session).add(
                     "service.started",
                     f"服务已启动，PID {popen.pid}。",
@@ -475,7 +596,7 @@ class ProcessSupervisor:
             self._processes[service_id] = popen
         return OperationOutcome(
             service_id=service_id,
-            status="RUNNING",
+            status=ServiceStatus.RUNNING.value,
             message=f"服务已启动，PID {popen.pid}。",
         )
 
@@ -485,17 +606,28 @@ class ProcessSupervisor:
     ) -> OperationOutcome:
         service, runtime = self._load(service_id)
         if runtime.pid is None:
-            self._set_status(service_id, "STOPPED", last_error=None)
-            return OperationOutcome(service_id, "STOPPED", "服务当前未运行。")
+            self._set_status(service_id, ServiceStatus.STOPPED.value, last_error=None)
+            return OperationOutcome(service_id, ServiceStatus.STOPPED.value, "服务当前未运行。")
+
+        state = inspect_process(runtime.pid, runtime.process_create_time)
+        if state is ProcessState.ACCESS_DENIED:
+            message = "无法读取目标进程身份（权限不足），已拒绝终止操作。请刷新状态。"
+            self._set_status(
+                service_id, ServiceStatus.UNKNOWN.value, last_error=message
+            )
+            raise ProcessIdentityError(message)
 
         proc = get_process(runtime.pid)
         if proc is None:
+            residual = self._stop_residual_group(service, runtime)
+            if residual is not None:
+                return residual
             self._finalize_stopped(service_id, "进程已退出，状态已更新。")
-            return OperationOutcome(service_id, "STOPPED", "进程已退出，状态已更新。")
+            return OperationOutcome(service_id, ServiceStatus.STOPPED.value, "进程已退出，状态已更新。")
 
         self._validate_identity(service, runtime, proc)
 
-        adopted = service.management_mode == "ADOPTED"
+        adopted = parse_management_mode(service.management_mode) == ManagementMode.ADOPTED
         if adopted and not confirm:
             raise ValidationError("停止外部认领的进程需要二次确认。")
 
@@ -509,7 +641,7 @@ class ProcessSupervisor:
                 actual_pgid = os.getpgid(runtime.pid)
             except ProcessLookupError:
                 self._finalize_stopped(service_id, "进程已退出，状态已更新。")
-                return OperationOutcome(service_id, "STOPPED", "进程已退出，状态已更新。")
+                return OperationOutcome(service_id, ServiceStatus.STOPPED.value, "进程已退出，状态已更新。")
             except PermissionError as exc:
                 raise ProcessIdentityError(
                     "没有权限读取目标进程组信息，已拒绝终止操作。"
@@ -519,7 +651,7 @@ class ProcessSupervisor:
                     "进程组身份校验失败，已拒绝终止操作。请刷新状态。"
                 )
 
-        self._set_status(service_id, "STOPPING", last_error=None)
+        self._set_status(service_id, ServiceStatus.STOPPING.value, last_error=None)
 
         if adopted:
             assert runtime.pid is not None
@@ -529,17 +661,17 @@ class ProcessSupervisor:
                 current = get_process(runtime.pid)
                 if current is None:
                     self._finalize_stopped(service_id, "外部进程已退出。")
-                    return OperationOutcome(service_id, "STOPPED", "外部进程已退出。")
+                    return OperationOutcome(service_id, ServiceStatus.STOPPED.value, "外部进程已退出。")
                 self._validate_identity(service, runtime, current)
                 try:
                     os.kill(runtime.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     self._finalize_stopped(service_id, "外部进程已退出。")
-                    return OperationOutcome(service_id, "STOPPED", "外部进程已退出。")
+                    return OperationOutcome(service_id, ServiceStatus.STOPPED.value, "外部进程已退出。")
                 except PermissionError as exc:
                     self._set_status(
                         service_id,
-                        "RUNNING",
+                        ServiceStatus.RUNNING.value,
                         last_error="没有权限向外部进程发送 SIGKILL。",
                     )
                     raise ProcessIdentityError(
@@ -555,10 +687,10 @@ class ProcessSupervisor:
                         event_type="service.force_stopped",
                     )
                     return OperationOutcome(
-                        service_id, "STOPPED", "外部进程已被强制终止。"
+                        service_id, ServiceStatus.STOPPED.value, "外部进程已被强制终止。"
                     )
                 self._set_status(
-                    service_id, "RUNNING", last_error="强制终止后进程仍在运行。"
+                    service_id, ServiceStatus.RUNNING.value, last_error="强制终止后进程仍在运行。"
                 )
                 self._record_event(
                     service_id,
@@ -567,7 +699,7 @@ class ProcessSupervisor:
                 )
                 return OperationOutcome(
                     service_id,
-                    "RUNNING",
+                    ServiceStatus.RUNNING.value,
                     "强制终止后进程仍在运行，请手动检查。",
                     still_running=True,
                 )
@@ -576,11 +708,11 @@ class ProcessSupervisor:
                 os.kill(runtime.pid, signal.SIGTERM)
             except ProcessLookupError:
                 self._finalize_stopped(service_id, "进程已退出，状态已更新。")
-                return OperationOutcome(service_id, "STOPPED", "进程已退出，状态已更新。")
+                return OperationOutcome(service_id, ServiceStatus.STOPPED.value, "进程已退出，状态已更新。")
             except PermissionError as exc:
                 self._set_status(
                     service_id,
-                    "RUNNING",
+                    ServiceStatus.RUNNING.value,
                     last_error="没有权限向外部进程发送 SIGTERM。",
                 )
                 raise ProcessIdentityError(
@@ -593,11 +725,11 @@ class ProcessSupervisor:
                 self._finalize_stopped(
                     service_id, "外部进程已终止。", event_type="service.stopped"
                 )
-                return OperationOutcome(service_id, "STOPPED", "外部进程已终止。")
+                return OperationOutcome(service_id, ServiceStatus.STOPPED.value, "外部进程已终止。")
 
             self._set_status(
                 service_id,
-                "RUNNING",
+                ServiceStatus.RUNNING.value,
                 last_error="已发送 SIGTERM，但进程在 5 秒内未退出。可选择强制终止。",
             )
             self._record_event(
@@ -607,7 +739,7 @@ class ProcessSupervisor:
             )
             return OperationOutcome(
                 service_id,
-                "RUNNING",
+                ServiceStatus.RUNNING.value,
                 "已发送 SIGTERM，但进程仍在运行；可再次确认后强制终止。",
                 still_running=True,
             )
@@ -618,11 +750,11 @@ class ProcessSupervisor:
             os.killpg(pgid, signal.SIGTERM)
         except ProcessLookupError:
             self._finalize_stopped(service_id, "进程组已退出，状态已更新。")
-            return OperationOutcome(service_id, "STOPPED", "进程组已退出，状态已更新。")
+            return OperationOutcome(service_id, ServiceStatus.STOPPED.value, "进程组已退出，状态已更新。")
         except PermissionError as exc:
             self._set_status(
                 service_id,
-                "RUNNING",
+                ServiceStatus.RUNNING.value,
                 last_error="没有权限向目标进程组发送 SIGTERM。",
             )
             raise ProcessIdentityError(
@@ -640,7 +772,7 @@ class ProcessSupervisor:
             self._finalize_stopped(
                 service_id, "服务进程组已终止。", event_type="service.stopped"
             )
-            return OperationOutcome(service_id, "STOPPED", "服务进程组已终止。")
+            return OperationOutcome(service_id, ServiceStatus.STOPPED.value, "服务进程组已终止。")
 
         # Re-validate before escalating to SIGKILL.
         main_proc = get_process(runtime.pid)
@@ -653,11 +785,11 @@ class ProcessSupervisor:
                     )
             except ProcessLookupError:
                 self._finalize_stopped(service_id, "进程组已退出。")
-                return OperationOutcome(service_id, "STOPPED", "进程组已退出。")
+                return OperationOutcome(service_id, ServiceStatus.STOPPED.value, "进程组已退出。")
             except PermissionError as exc:
                 self._set_status(
                     service_id,
-                    "ERROR",
+                    ServiceStatus.ERROR.value,
                     last_error="升级终止前无权限读取进程组信息。",
                 )
                 raise ProcessIdentityError(
@@ -666,20 +798,20 @@ class ProcessSupervisor:
 
         if not self._group_has_live_members(pgid):
             self._finalize_stopped(service_id, "进程组已退出。")
-            return OperationOutcome(service_id, "STOPPED", "进程组已退出。")
+            return OperationOutcome(service_id, ServiceStatus.STOPPED.value, "进程组已退出。")
 
         try:
             os.killpg(pgid, signal.SIGKILL)
         except ProcessLookupError:
             self._finalize_stopped(service_id, "进程组已退出。")
-            return OperationOutcome(service_id, "STOPPED", "进程组已退出。")
+            return OperationOutcome(service_id, ServiceStatus.STOPPED.value, "进程组已退出。")
         except PermissionError as exc:
             if not self._group_has_live_members(pgid):
                 self._finalize_stopped(service_id, "进程组已退出。")
-                return OperationOutcome(service_id, "STOPPED", "进程组已退出。")
+                return OperationOutcome(service_id, ServiceStatus.STOPPED.value, "进程组已退出。")
             self._set_status(
                 service_id,
-                "ERROR",
+                ServiceStatus.ERROR.value,
                 last_error="没有权限向目标进程组发送 SIGKILL。",
             )
             raise ProcessIdentityError(
@@ -697,30 +829,127 @@ class ProcessSupervisor:
             self._finalize_stopped(
                 service_id, "服务进程组已被强制终止。", event_type="service.stopped"
             )
-            return OperationOutcome(service_id, "STOPPED", "服务进程组已被强制终止。")
+            return OperationOutcome(service_id, ServiceStatus.STOPPED.value, "服务进程组已被强制终止。")
 
         self._set_status(
-            service_id, "ERROR", last_error="进程组未能完全终止，请检查系统状态。"
+            service_id, ServiceStatus.ERROR.value, last_error="进程组未能完全终止，请检查系统状态。"
         )
         self._record_event(
             service_id, "service.stop_failed", "SIGKILL 后进程组仍未完全退出。"
         )
         return OperationOutcome(
             service_id,
-            "ERROR",
+            ServiceStatus.ERROR.value,
             "进程组未能完全终止，请检查系统状态。",
             still_running=True,
         )
 
     # ---------------------------------------------------------------- helpers
+    def _stop_residual_group(
+        self, service: Service, runtime: ServiceRuntime
+    ) -> OperationOutcome | None:
+        """Clean a managed service's process group after its leader exited.
+
+        The recorded PGID remains the group identity: while live members exist
+        the kernel cannot reuse that ID.  Adopted services never enter this path
+        because DevHub does not own their process group.
+        """
+        if parse_management_mode(service.management_mode) != ManagementMode.MANAGED:
+            return None
+        if not self._has_residual_group(service, runtime):
+            return None
+        pgid = runtime.pgid
+        assert pgid is not None
+        service_id = service.id
+        if pgid <= 1:
+            return None
+
+        self._set_status(service_id, ServiceStatus.STOPPING.value, last_error=None)
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+        except ProcessLookupError:
+            self._finalize_stopped(service_id, "残留进程组已退出。")
+            return OperationOutcome(
+                service_id, ServiceStatus.STOPPED.value, "残留进程组已退出。"
+            )
+        except PermissionError as exc:
+            self._set_status(
+                service_id,
+                ServiceStatus.ERROR.value,
+                last_error="没有权限终止主进程退出后的残留进程组。",
+            )
+            raise ProcessIdentityError(
+                "没有权限终止残留进程组，已拒绝操作。请手动检查。"
+            ) from exc
+
+        if self._wait_group_gone(pgid, TERM_TIMEOUT_SECONDS):
+            self._finalize_stopped(
+                service_id,
+                "主进程已退出，残留进程组已终止。",
+                event_type="service.group_stopped",
+            )
+            return OperationOutcome(
+                service_id, ServiceStatus.STOPPED.value, "主进程已退出，残留进程组已终止。"
+            )
+
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            self._finalize_stopped(service_id, "残留进程组已退出。")
+            return OperationOutcome(
+                service_id, ServiceStatus.STOPPED.value, "残留进程组已退出。"
+            )
+        except PermissionError as exc:
+            self._set_status(
+                service_id,
+                ServiceStatus.ERROR.value,
+                last_error="没有权限强制终止残留进程组。",
+            )
+            raise ProcessIdentityError(
+                "没有权限强制终止残留进程组，已拒绝操作。请手动检查。"
+            ) from exc
+
+        if self._wait_group_gone(pgid, KILL_TIMEOUT_SECONDS):
+            self._finalize_stopped(
+                service_id,
+                "主进程已退出，残留进程组已被强制终止。",
+                event_type="service.group_stopped",
+            )
+            return OperationOutcome(
+                service_id,
+                ServiceStatus.STOPPED.value,
+                "主进程已退出，残留进程组已被强制终止。",
+            )
+
+        message = "主进程已退出，但残留进程组未能完全终止，请检查系统状态。"
+        self._set_status(service_id, ServiceStatus.ERROR.value, last_error=message)
+        self._record_event(service_id, "service.group_stop_failed", message)
+        return OperationOutcome(
+            service_id, ServiceStatus.ERROR.value, message, still_running=True
+        )
+
+    def _has_residual_group(
+        self, service: Service, runtime: ServiceRuntime
+    ) -> bool:
+        if parse_management_mode(service.management_mode) != ManagementMode.MANAGED:
+            return False
+        pgid = runtime.pgid
+        if pgid is None or pgid <= 1:
+            return False
+        return self._group_has_live_members(pgid)
+
+    def _wait_group_gone(self, pgid: int, timeout: float) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if not self._group_has_live_members(pgid):
+                return True
+            time.sleep(0.1)
+        return not self._group_has_live_members(pgid)
+
     def _load(self, service_id: str) -> tuple[Service, ServiceRuntime]:
         with self.db.session() as session:
             repo = ServiceRepository(session)
-            service = repo.get(service_id)
-            if service is None:
-                raise NotFoundError("服务不存在或已被删除。")
-            runtime = repo.ensure_runtime(service_id)
-            return service, runtime
+            return repo.require(service_id), repo.ensure_runtime(service_id)
 
     @contextmanager
     def _operation(self, service_id: str, name: str) -> Iterator[None]:
@@ -734,31 +963,11 @@ class ProcessSupervisor:
             with self._lock:
                 self._busy.pop(service_id, None)
 
-    @staticmethod
-    def _complete_config(service: Service) -> tuple[bool, str]:
-        if not service.command or not service.command.strip():
-            return False, "该服务没有启动命令，无法启动。请先在配置中填写启动命令。"
-        workdir = service.working_directory
-        if not workdir:
-            return False, "该服务没有工作目录，无法启动。请先在配置中填写工作目录。"
-        if not os.path.isdir(workdir):
-            return False, f"工作目录不存在或不是目录：{workdir}"
-        try:
-            argv = shlex.split(service.command)
-        except ValueError as exc:
-            return False, f"启动命令无法解析：{exc}"
-        if not argv:
-            return False, "启动命令为空，无法启动服务。"
-        return True, ""
-
     def _check_expected_port_conflicts(self, service: Service) -> None:
-        try:
-            expected_ports = json.loads(service.expected_ports_json or "[]")
-        except (TypeError, ValueError):
-            expected_ports = []
+        expected_ports = service.expected_ports
         if not expected_ports:
             return
-        snapshot = self.scanner.latest() or self.scanner.scan()
+        snapshot = self.scanner.snapshot_or_scan()
         for port in expected_ports:
             for binding in snapshot.bindings:
                 if binding.port != port:
@@ -771,18 +980,10 @@ class ProcessSupervisor:
                 )
 
     def _build_environment(self, service: Service) -> dict[str, str]:
-        try:
-            normal = json.loads(service.env_json or "{}")
-        except (TypeError, ValueError):
-            normal = {}
-        try:
-            secret_keys = json.loads(service.secret_env_keys_json or "[]")
-        except (TypeError, ValueError):
-            secret_keys = []
         env = dict(os.environ)
-        for key, value in normal.items():
+        for key, value in service.env.items():
             env[str(key)] = str(value)
-        for key in secret_keys:
+        for key in service.secret_env_keys:
             value = self.keychain.get_secret(service.id, key)
             if value is None:
                 raise SecretStoreError(
@@ -809,7 +1010,10 @@ class ProcessSupervisor:
             raise ProcessIdentityError(
                 "进程 UID 与登记信息不一致，已拒绝终止操作。请刷新状态。"
             )
-        if service.management_mode == "ADOPTED" and runtime.command_fingerprint:
+        if (
+            parse_management_mode(service.management_mode) == ManagementMode.ADOPTED
+            and runtime.command_fingerprint
+        ):
             try:
                 current = command_fingerprint(proc.cmdline())
             except (psutil.NoSuchProcess, psutil.AccessDenied):
@@ -840,7 +1044,7 @@ class ProcessSupervisor:
             runtime = repo.ensure_runtime(service_id)
             popen = self._processes.pop(service_id, None)
             exit_code = popen.poll() if popen is not None else runtime.last_exit_code
-            runtime.status = "STOPPED"
+            runtime.status = ServiceStatus.STOPPED.value
             runtime.last_exit_code = exit_code
             runtime.last_error = None
             runtime.last_seen_at = utcnow()
@@ -856,7 +1060,7 @@ class ProcessSupervisor:
         with self.db.session() as session:
             repo = ServiceRepository(session)
             runtime = repo.ensure_runtime(service_id)
-            runtime.status = "ERROR"
+            runtime.status = ServiceStatus.ERROR.value
             runtime.last_error = message
             runtime.last_exit_code = exit_code
             runtime.last_seen_at = utcnow()
@@ -881,48 +1085,8 @@ class ProcessSupervisor:
         runtime.command_fingerprint = None
 
     @staticmethod
-    def _group_exists(pgid: int) -> bool:
-        try:
-            os.killpg(pgid, 0)
-            return True
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return True
-
-    @staticmethod
     def _group_has_live_members(pgid: int) -> bool:
-        """True if the process group contains a non-zombie process.
-
-        A zombie group leader can keep a process group visible after it exited
-        (for example when the parent did not reap it). Treating that as alive
-        would trigger a pointless SIGKILL escalation.
-        """
-        try:
-            for proc in psutil.process_iter(["pid", "status"]):
-                try:
-                    status = proc.info.get("status")
-                    if status in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
-                        continue
-                    if os.getpgid(proc.info["pid"]) == pgid:
-                        return True
-                except (
-                    psutil.NoSuchProcess,
-                    psutil.ZombieProcess,
-                    psutil.AccessDenied,
-                    ProcessLookupError,
-                    TypeError,
-                ):
-                    continue
-        except Exception:  # pragma: no cover - defensive
-            try:
-                os.killpg(pgid, 0)
-                return True
-            except ProcessLookupError:
-                return False
-            except PermissionError:
-                return True
-        return False
+        return group_has_live_members(pgid)
 
     def _wait_process_gone(
         self, pid: int, create_time: float | None, timeout: float

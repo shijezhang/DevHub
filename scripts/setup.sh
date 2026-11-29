@@ -3,21 +3,16 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+. "$ROOT/scripts/lib.sh"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "DevHub V1.0 仅支持 macOS。"
   exit 1
 fi
 
-if ! command -v npm >/dev/null 2>&1 && [[ -x "$HOME/.local/bin/npm" ]]; then
-  export PATH="$HOME/.local/bin:$PATH"
-fi
+devhub_require_node
 
 echo "==> 检查工具链"
-if ! command -v npm >/dev/null 2>&1; then
-  echo "未找到 Node.js / npm。请安装 Node.js 20+（https://nodejs.org），或把 Node 加入 PATH 后重试。" >&2
-  exit 1
-fi
 NODE_VERSION="$(node --version)"
 echo "    Node $NODE_VERSION"
 
@@ -52,7 +47,7 @@ else
 fi
 
 echo "==> 初始化数据库"
-"$ROOT/.venv/bin/python" -m alembic -c backend/alembic.ini upgrade head
+devhub_migrate "$ROOT"
 
 echo "==> 安装并构建前端"
 cd "$ROOT/frontend"

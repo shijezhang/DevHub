@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from sqlalchemy import select
 
+from app.core.errors import NotFoundError
 from app.models.service import Service
 from app.models.service_runtime import ServiceRuntime
 
@@ -21,6 +22,12 @@ class ServiceRepository:
         if not include_deleted:
             statement = statement.where(Service.is_deleted.is_(False))
         return self.session.scalars(statement).first()
+
+    def require(self, service_id: str, include_deleted: bool = False) -> Service:
+        service = self.get(service_id, include_deleted=include_deleted)
+        if service is None:
+            raise NotFoundError("服务不存在或已被删除。")
+        return service
 
     def add(self, service: Service) -> Service:
         self.session.add(service)

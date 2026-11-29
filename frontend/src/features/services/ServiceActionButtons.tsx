@@ -4,6 +4,12 @@ import { api } from "@/api/client";
 import type { ServiceListItem } from "@/api/types";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/context/ToastContext";
+import {
+  canRestartService,
+  canStartService,
+  canStopService,
+  isServiceRunningLike,
+} from "@/lib/service-state";
 import { StopConfirmDialog } from "./StopConfirmDialog";
 
 interface ServiceActionButtonsProps {
@@ -26,8 +32,7 @@ export function ServiceActionButtons({
   const [confirmMode, setConfirmMode] = useState<"stop" | "restart" | null>(null);
 
   const status = service.runtime.status;
-  const running = status === "RUNNING" || status === "STARTING" || status === "UNKNOWN";
-  const transitioning = status === "STARTING" || status === "STOPPING";
+  const running = isServiceRunningLike(status);
   const configError = service.start_configuration_error;
 
   async function start() {
@@ -97,7 +102,9 @@ export function ServiceActionButtons({
     }
   }
 
-  const startDisabled = Boolean(configError);
+  const startDisabled = !canStartService(service);
+  const stopDisabled = !canStopService(service);
+  const restartDisabled = !canRestartService(service);
   const busy = pending !== null;
   const buttonVariant = showLabels ? "secondary" : "ghost";
 
@@ -109,7 +116,7 @@ export function ServiceActionButtons({
           size={size === "sm" ? "icon-sm" : "sm"}
           onClick={() => void start()}
           loading={pending === "start"}
-          disabled={running || transitioning || startDisabled || busy}
+          disabled={startDisabled || busy}
           title={
             configError ??
             (running ? "服务已在运行" : "启动服务")
@@ -124,7 +131,7 @@ export function ServiceActionButtons({
           size={size === "sm" ? "icon-sm" : "sm"}
           onClick={() => void stop()}
           loading={pending === "stop"}
-          disabled={!running || transitioning || busy}
+          disabled={stopDisabled || busy}
           title={running ? "停止服务" : "服务未运行"}
           aria-label="停止服务"
         >
@@ -136,7 +143,7 @@ export function ServiceActionButtons({
           size={size === "sm" ? "icon-sm" : "sm"}
           onClick={() => void restart()}
           loading={pending === "restart"}
-          disabled={!running || transitioning || Boolean(configError) || busy}
+          disabled={restartDisabled || busy}
           title={configError ?? (running ? "重启服务" : "服务未运行")}
           aria-label="重启服务"
         >

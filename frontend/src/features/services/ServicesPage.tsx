@@ -11,12 +11,14 @@ import {
 import { useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "@/api/client";
-import type {
-  ServiceCreatePayload,
-  ServiceListItem,
-  ServiceMetrics,
+import { REALTIME_EVENTS } from "@/api/events";
+import {
+  SERVICE_STATUSES,
+  type ServiceCreatePayload,
+  type ServiceMetrics,
 } from "@/api/types";
 import { PageHeader } from "@/components/layout/Layout";
+import { ManagementModeBadge } from "@/components/management-mode-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -30,9 +32,10 @@ import {
   Skeleton,
 } from "@/components/ui/feedback";
 import { Input, Select } from "@/components/ui/input";
-import { StatusBadge, statusLabel } from "@/components/ui/status-badge";
+import { StatusBadge, statusLabel } from "@/components/status-badge";
 import { useDevHub, useRealtimeEvent } from "@/context/DevHubContext";
 import { useToast } from "@/context/ToastContext";
+import { serviceUptimeSeconds } from "@/lib/service-state";
 import {
   endpoint,
   formatBytes,
@@ -53,15 +56,6 @@ const SORT_LABELS: Record<SortKey, string> = {
   ports: "端口",
   status: "状态",
 };
-
-function uptimeFor(service: ServiceListItem): number | null {
-  if (service.runtime.status !== "RUNNING" || !service.runtime.started_at) {
-    return null;
-  }
-  const started = new Date(service.runtime.started_at).getTime();
-  if (Number.isNaN(started)) return null;
-  return Math.max(0, (Date.now() - started) / 1000);
-}
 
 export function ServicesPage() {
   const { services, servicesLoading, servicesError, metricFor, refreshServices } =
@@ -156,7 +150,7 @@ export function ServicesPage() {
     setSearchParams(next, { replace: true });
   }
 
-  useRealtimeEvent(["service.deleted"], (event) => {
+  useRealtimeEvent([REALTIME_EVENTS.serviceDeleted], (event) => {
     const deletedId = (event.data as { service_id?: string }).service_id;
     if (deletedId && deletedId === selectedId) {
       closeService();
@@ -226,13 +220,11 @@ export function ServicesPage() {
           aria-label="按状态筛选"
         >
           <option value="ALL">全部状态</option>
-          {(["RUNNING", "STOPPED", "ERROR", "STARTING", "STOPPING", "UNKNOWN"] as const).map(
-            (status) => (
-              <option key={status} value={status}>
-                {statusLabel(status)}
-              </option>
-            ),
-          )}
+          {SERVICE_STATUSES.map((status) => (
+            <option key={status} value={status}>
+              {statusLabel(status)}
+            </option>
+          ))}
         </Select>
         <Select
           value={categoryFilter}
@@ -379,7 +371,7 @@ export function ServicesPage() {
               <tbody>
                 {filtered.map((service) => {
                   const metrics: ServiceMetrics | null = metricFor(service);
-                  const uptime = uptimeFor(service);
+                  const uptime = serviceUptimeSeconds(service);
                   return (
                     <tr key={service.id}>
                       <td>
@@ -407,11 +399,7 @@ export function ServicesPage() {
                         <StatusBadge status={service.runtime.status} />
                       </td>
                       <td>
-                        <Badge
-                          variant={service.management_mode === "MANAGED" ? "accent" : "violet"}
-                        >
-                          {service.management_mode === "MANAGED" ? "Managed" : "Adopted"}
-                        </Badge>
+                        <ManagementModeBadge mode={service.management_mode} />
                       </td>
                       <td>
                         <div className="flex flex-wrap gap-1">

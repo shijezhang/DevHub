@@ -1,10 +1,13 @@
-export type ServiceStatus =
-  | "RUNNING"
-  | "STOPPED"
-  | "STARTING"
-  | "STOPPING"
-  | "ERROR"
-  | "UNKNOWN";
+export const SERVICE_STATUSES = [
+  "RUNNING",
+  "STOPPED",
+  "STARTING",
+  "STOPPING",
+  "ERROR",
+  "UNKNOWN",
+] as const;
+
+export type ServiceStatus = (typeof SERVICE_STATUSES)[number];
 
 export type ManagementMode = "MANAGED" | "ADOPTED";
 

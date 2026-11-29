@@ -1,27 +1,21 @@
 from __future__ import annotations
 
 from datetime import datetime
-from enum import Enum
 
 from pydantic import BaseModel, ConfigDict
+
+from app.domain import ManagementMode, ServiceStatus
+
+__all__ = [
+    "APIModel",
+    "HealthCheckResult",
+    "ManagementMode",
+    "ServiceStatus",
+]
 
 
 class APIModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
-
-
-class ServiceStatus(str, Enum):
-    RUNNING = "RUNNING"
-    STOPPED = "STOPPED"
-    STARTING = "STARTING"
-    STOPPING = "STOPPING"
-    ERROR = "ERROR"
-    UNKNOWN = "UNKNOWN"
-
-
-class ManagementMode(str, Enum):
-    MANAGED = "MANAGED"
-    ADOPTED = "ADOPTED"
 
 
 class HealthCheckResult(APIModel):

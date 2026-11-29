@@ -11,4 +11,4 @@ router = APIRouter(prefix="/ports", tags=["ports"])
 
 @router.get("/listening", response_model=PortsResponse)
 def listening_ports(container: Container = Depends(get_container)) -> PortsResponse:
-    return container.registry.ports_listing()
+    return container.registry.refresh_ports_listing()

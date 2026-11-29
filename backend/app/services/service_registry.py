@@ -1,36 +1,40 @@
 from __future__ import annotations
 
 import json
-import os
+import threading
 import urllib.error
 import urllib.request
 import uuid
 
 from app.core.database import Database
-from app.core.errors import ConflictError, NotFoundError, ValidationError
+from app.core.errors import ConflictError, ValidationError
 from app.core.logging import get_logger
 from app.core.time import seconds_since, utcnow
+from app.domain import ManagementMode, ServiceStatus, parse_management_mode
 from app.models.service import Service
 from app.models.service_runtime import ServiceRuntime
 from app.repositories.event_repository import EventRepository
 from app.repositories.service_repository import ServiceRepository
-from app.schemas.common import HealthCheckResult, ManagementMode, ServiceStatus
-from app.schemas.monitoring import (
-    PortBindingView,
-    PortsResponse,
-    ServiceMetricsView,
-)
+from app.schemas.common import HealthCheckResult
+from app.schemas.discovery import ClaimRequest, DiscoveryCandidate
+from app.schemas.monitoring import PortsResponse
 from app.schemas.service import (
-    RuntimeView,
     ServiceCreate,
     ServiceDetail,
     ServiceListItem,
     ServiceUpdate,
 )
 from app.services.keychain_manager import KeychainManager
+from app.services.port_attribution import attribute_ports
 from app.services.port_scanner import PortBinding, PortScanner
-from app.services.process_tree import collect_tree, resolve_process
+from app.services.process_tree import (
+    ProcessState,
+    group_has_live_members,
+    inspect_process,
+)
 from app.services.resource_monitor import ResourceMonitor
+from app.services.service_views import metrics_view, port_view, runtime_view
+from app.services.start_config import auto_start_problem, inspect_start_config
 
 logger = get_logger("devhub.registry")
 
@@ -47,6 +51,10 @@ class ServiceRegistry:
         self.scanner = scanner
         self.monitor = monitor
         self.keychain = keychain
+        # Claims are serialized so two requests cannot register the same
+        # process instance twice.  DevHub supports one backend per data dir;
+        # a cross-process guard would require a database constraint.
+        self._adopt_lock = threading.Lock()
 
     # ------------------------------------------------------------------ create
     def create(self, payload: ServiceCreate) -> ServiceDetail:
@@ -84,7 +92,11 @@ class ServiceRegistry:
             with self.db.session() as session:
                 repo = ServiceRepository(session)
                 repo.add(service)
-                session.add(ServiceRuntime(service_id=service_id, status="STOPPED"))
+                session.add(
+                    ServiceRuntime(
+                        service_id=service_id, status=ServiceStatus.STOPPED.value
+                    )
+                )
                 EventRepository(session).add(
                     "service.created",
                     f"服务“{payload.name}”已创建。",
@@ -94,6 +106,71 @@ class ServiceRegistry:
             self._delete_secrets_quietly(service_id, written)
             raise
         return self.detail(service_id)
+
+    def adopt(self, candidate: DiscoveryCandidate, request: ClaimRequest) -> str:
+        """Register a discovered external process as an Adopted Service."""
+        with self._adopt_lock:
+            return self._adopt_locked(candidate, request)
+
+    def _adopt_locked(
+        self, candidate: DiscoveryCandidate, request: ClaimRequest
+    ) -> str:
+        if (
+            inspect_process(candidate.pid, candidate.process_create_time)
+            is not ProcessState.ALIVE
+        ):
+            raise ConflictError("候选进程已退出或 PID 身份已变化，无法认领。")
+
+        service_id = str(uuid.uuid4())
+        name = (request.name or candidate.name or "").strip() or candidate.name
+        tags = [tag.strip() for tag in (request.tags or []) if tag.strip()]
+        web_url = (
+            f"http://127.0.0.1:{candidate.ports[0]}" if candidate.ports else None
+        )
+        with self.db.session() as session:
+            repo = ServiceRepository(session)
+            identity = (candidate.pid, candidate.process_create_time)
+            if identity in repo.registered_processes():
+                raise ConflictError("该进程已被登记为服务，请刷新 Discovery 列表。")
+            service = Service(
+                id=service_id,
+                name=name,
+                description=(request.description or "").strip(),
+                category=(request.category or "").strip(),
+                tags_json=json.dumps(tags, ensure_ascii=False),
+                project_path=candidate.project_path,
+                working_directory=candidate.cwd,
+                command=candidate.command or None,
+                expected_ports_json=json.dumps(candidate.ports),
+                web_url=web_url,
+                health_check_url=None,
+                auto_start=False,
+                management_mode=ManagementMode.ADOPTED.value,
+                env_json="{}",
+                secret_env_keys_json="[]",
+                is_deleted=False,
+            )
+            repo.add(service)
+            session.add(
+                ServiceRuntime(
+                    service_id=service_id,
+                    status=ServiceStatus.RUNNING.value,
+                    pid=candidate.pid,
+                    process_create_time=candidate.process_create_time,
+                    pgid=None,
+                    process_uid=candidate.uid,
+                    command_fingerprint=candidate.command,
+                    started_at=None,
+                    last_seen_at=utcnow(),
+                )
+            )
+            EventRepository(session).add(
+                "service.claimed",
+                f"已认领外部进程，PID {candidate.pid}。",
+                service_id=service_id,
+                metadata={"pid": candidate.pid, "ports": candidate.ports},
+            )
+        return service_id
 
     # ------------------------------------------------------------------ update
     def update(self, service_id: str, payload: ServiceUpdate) -> ServiceDetail:
@@ -117,9 +194,7 @@ class ServiceRegistry:
         if "name" in fields and payload.name is None:
             raise ValidationError("服务名称不能为空。")
 
-        old_secret_keys: set[str] = set(
-            json.loads(service.secret_env_keys_json or "[]")
-        )
+        old_secret_keys: set[str] = set(service.secret_env_keys)
         secret_set = dict(payload.secret_env or {})
         secret_delete = set(payload.secret_env_delete or [])
         resulting_keys = (old_secret_keys | set(secret_set.keys())) - secret_delete
@@ -137,9 +212,7 @@ class ServiceRegistry:
         try:
             with self.db.session() as session:
                 repo = ServiceRepository(session)
-                stored = repo.get(service_id)
-                if stored is None:
-                    raise NotFoundError("服务不存在或已被删除。")
+                stored = repo.require(service_id)
                 self._apply_update(stored, payload, fields)
                 stored.secret_env_keys_json = json.dumps(sorted(resulting_keys))
                 changed = sorted(fields - {"secret_env", "secret_env_delete"})
@@ -185,16 +258,25 @@ class ServiceRegistry:
     # ------------------------------------------------------------------ delete
     def delete(self, service_id: str) -> None:
         service, runtime = self._load(service_id)
-        if runtime.pid is not None and resolve_process(
-            runtime.pid, runtime.process_create_time
+        if runtime.pid is not None:
+            state = inspect_process(runtime.pid, runtime.process_create_time)
+            if state in (ProcessState.ALIVE, ProcessState.ACCESS_DENIED):
+                raise ConflictError(
+                    "服务正在运行或状态无法确认，不能直接删除。请先停止服务。"
+                )
+        if (
+            parse_management_mode(service.management_mode) == ManagementMode.MANAGED
+            and runtime.pgid is not None
+            and runtime.pgid > 1
+            and group_has_live_members(runtime.pgid)
         ):
-            raise ConflictError("服务正在运行，不能直接删除。请先停止服务。")
-        secret_keys = json.loads(service.secret_env_keys_json or "[]")
+            raise ConflictError(
+                "服务主进程已退出，但残留进程组仍在运行。请先停止服务以清理。"
+            )
+        secret_keys = service.secret_env_keys
         with self.db.session() as session:
             repo = ServiceRepository(session)
-            stored = repo.get(service_id)
-            if stored is None:
-                raise NotFoundError("服务不存在或已被删除。")
+            stored = repo.require(service_id)
             stored.is_deleted = True
             stored.updated_at = utcnow()
             repo.delete_runtime(service_id)
@@ -205,58 +287,66 @@ class ServiceRegistry:
             )
         self._delete_secrets_quietly(service_id, secret_keys)
 
+    def require(self, service_id: str) -> None:
+        with self.db.session() as session:
+            ServiceRepository(session).require(service_id)
+
+    def registered_processes(self) -> set[tuple[int, float]]:
+        """Process identities claimed by non-deleted services (Discovery read model)."""
+        with self.db.session() as session:
+            return ServiceRepository(session).registered_processes()
+
     # -------------------------------------------------------------------- views
     def list_items(self) -> list[ServiceListItem]:
         snapshot = self.scanner.latest()
         with self.db.session() as session:
             services = ServiceRepository(session).list_services()
-        return [self._to_list_item(service, snapshot) for service in services]
+        attribution = attribute_ports(
+            services, snapshot.bindings if snapshot is not None else []
+        )
+        return [
+            self._to_list_item(service, attribution.ports_for(service.id))
+            for service in services
+        ]
 
     def detail(self, service_id: str) -> ServiceDetail:
         snapshot = self.scanner.latest()
         with self.db.session() as session:
-            service = ServiceRepository(session).get(service_id)
-            if service is None:
-                raise NotFoundError("服务不存在或已被删除。")
-        item = self._to_list_item(service, snapshot)
-        try:
-            env = json.loads(service.env_json or "{}")
-        except (TypeError, ValueError):
-            env = {}
-        try:
-            secret_keys = json.loads(service.secret_env_keys_json or "[]")
-        except (TypeError, ValueError):
-            secret_keys = []
+            service = ServiceRepository(session).require(service_id)
+        attribution = attribute_ports(
+            [service], snapshot.bindings if snapshot is not None else []
+        )
+        item = self._to_list_item(service, attribution.ports_for(service.id))
         return ServiceDetail(
             **item.model_dump(),
             command=service.command,
             health_check_url=service.health_check_url,
-            env=env,
-            env_keys=sorted(env.keys()),
-            secret_env_keys=sorted(secret_keys),
+            env=service.env,
+            env_keys=sorted(service.env),
+            secret_env_keys=sorted(service.secret_env_keys),
             created_at=service.created_at,
             updated_at=service.updated_at,
         )
 
+    def refresh_ports_listing(self) -> PortsResponse:
+        """Explicit refresh: scan, then return the shared attribution view."""
+        self.scanner.scan()
+        return self.ports_listing()
+
     def ports_listing(self) -> PortsResponse:
-        snapshot = self.scanner.latest() or self.scanner.scan()
+        snapshot = self.scanner.snapshot_or_scan()
         with self.db.session() as session:
             services = ServiceRepository(session).list_services()
-        attribution: dict[int, tuple[str, str]] = {}
-        for service in services:
-            runtime = service.runtime
-            if runtime is None or runtime.pid is None:
-                continue
-            for pid in self._service_pids(runtime):
-                attribution[pid] = (service.id, service.name)
-        bindings: list[PortBindingView] = []
+        attribution = attribute_ports(services, snapshot.bindings)
+        bindings = []
         for binding in snapshot.bindings:
-            service_id = None
-            service_name = None
-            if binding.pid is not None and binding.pid in attribution:
-                service_id, service_name = attribution[binding.pid]
+            owner = attribution.owner_for(binding)
             bindings.append(
-                self._port_view(binding, service_id=service_id, service_name=service_name)
+                port_view(
+                    binding,
+                    service_id=owner[0] if owner else None,
+                    service_name=owner[1] if owner else None,
+                )
             )
         return PortsResponse(
             bindings=bindings, scanned_at=snapshot.scanned_at, errors=snapshot.errors
@@ -264,9 +354,7 @@ class ServiceRegistry:
 
     def health_check(self, service_id: str) -> HealthCheckResult:
         with self.db.session() as session:
-            service = ServiceRepository(session).get(service_id)
-            if service is None:
-                raise NotFoundError("服务不存在或已被删除。")
+            service = ServiceRepository(session).require(service_id)
             url = service.health_check_url
         if not url:
             raise ValidationError("该服务未配置健康检查地址。")
@@ -298,165 +386,59 @@ class ServiceRegistry:
     def _load(self, service_id: str) -> tuple[Service, ServiceRuntime]:
         with self.db.session() as session:
             repo = ServiceRepository(session)
-            service = repo.get(service_id)
-            if service is None:
-                raise NotFoundError("服务不存在或已被删除。")
-            runtime = repo.ensure_runtime(service_id)
-            return service, runtime
+            return repo.require(service_id), repo.ensure_runtime(service_id)
 
     @staticmethod
     def _validate_auto_start(
         mode: str, command: str | None, working_directory: str | None
     ) -> None:
-        if mode != ManagementMode.MANAGED.value:
-            raise ValidationError("只有 Managed 服务可以设置自动启动。")
-        if not command or not working_directory:
-            raise ValidationError("自动启动需要完整的启动命令和工作目录。")
-        if not os.path.isdir(working_directory):
-            raise ValidationError("工作目录不存在，无法开启自动启动。")
-        import shlex
+        problem = auto_start_problem(mode, command, working_directory)
+        if problem:
+            raise ValidationError(problem)
 
-        try:
-            if not shlex.split(command):
-                raise ValidationError("启动命令为空，无法开启自动启动。")
-        except ValueError as exc:
-            raise ValidationError(f"启动命令无法解析：{exc}") from exc
-
-    def _to_list_item(self, service: Service, snapshot) -> ServiceListItem:
+    def _to_list_item(
+        self, service: Service, ports: tuple[PortBinding, ...]
+    ) -> ServiceListItem:
         runtime = service.runtime
-        if runtime is None:
-            runtime_view = RuntimeView(status=ServiceStatus.STOPPED)
-        else:
-            runtime_view = RuntimeView(
-                status=ServiceStatus(runtime.status),
-                pid=runtime.pid,
-                process_create_time=runtime.process_create_time,
-                pgid=runtime.pgid,
-                process_uid=runtime.process_uid,
-                started_at=runtime.started_at,
-                last_exit_code=runtime.last_exit_code,
-                last_error=runtime.last_error,
-                last_seen_at=runtime.last_seen_at,
-            )
-        ports = (
-            self._ports_for(runtime, snapshot, service.name)
-            if runtime is not None
-            else []
-        )
+        runtime_schema = runtime_view(runtime)
+        status = runtime_schema.status
+        ports_view = [
+            port_view(binding, service_id=service.id, service_name=service.name)
+            for binding in ports
+        ]
         metrics = self.monitor.get_service_metrics(service.id)
-        metrics_view = None
-        if runtime is not None and runtime.status not in (
-            "RUNNING",
-            "STARTING",
-            "STOPPING",
+        if status not in (
+            ServiceStatus.RUNNING,
+            ServiceStatus.STARTING,
+            ServiceStatus.STOPPING,
         ):
             metrics = None
-        if metrics is not None:
-            metrics_view = ServiceMetricsView(
-                cpu_percent=metrics.cpu_percent,
-                memory_rss_bytes=metrics.memory_rss_bytes,
-                process_count=metrics.process_count,
-                connection_count=metrics.connection_count,
-                connections_limited=metrics.connections_limited,
-                sampled_at=metrics.sampled_at,
-            )
         uptime = (
             seconds_since(runtime.started_at)
-            if runtime is not None and runtime.status == "RUNNING" and runtime.started_at
+            if runtime is not None
+            and status == ServiceStatus.RUNNING
+            and runtime.started_at
             else None
         )
-        try:
-            tags = json.loads(service.tags_json or "[]")
-            expected_ports = json.loads(service.expected_ports_json or "[]")
-        except (TypeError, ValueError):
-            tags = []
-            expected_ports = []
         return ServiceListItem(
             id=service.id,
-            start_configuration_error=self._start_config_error(service),
+            start_configuration_error=inspect_start_config(
+                service.command, service.working_directory
+            ).problem,
             name=service.name,
             description=service.description,
             category=service.category,
-            tags=tags,
-            management_mode=ManagementMode(service.management_mode),
+            tags=service.tags,
+            management_mode=parse_management_mode(service.management_mode),
             auto_start=service.auto_start,
             web_url=service.web_url,
-            expected_ports=expected_ports,
+            expected_ports=service.expected_ports,
             project_path=service.project_path,
             working_directory=service.working_directory,
-            runtime=runtime_view,
-            metrics=metrics_view,
-            ports=ports,
+            runtime=runtime_schema,
+            metrics=metrics_view(metrics),
+            ports=ports_view,
             uptime_seconds=uptime,
-        )
-
-    @staticmethod
-    def _start_config_error(service: Service) -> str | None:
-        import shlex
-
-        if not service.command or not service.command.strip():
-            return "未配置启动命令，无法启动"
-        if not service.working_directory:
-            return "未配置工作目录，无法启动"
-        if not os.path.isdir(service.working_directory):
-            return "工作目录不存在，无法启动"
-        try:
-            argv = shlex.split(service.command)
-        except ValueError as exc:
-            return f"启动命令无法解析：{exc}"
-        if not argv:
-            return "启动命令为空，无法启动"
-        return None
-
-    def _ports_for(
-        self, runtime: ServiceRuntime, snapshot, service_name: str
-    ) -> list[PortBindingView]:
-        if snapshot is None or runtime.pid is None:
-            return []
-        service_pids = self._service_pids(runtime)
-        if not service_pids:
-            return []
-        result: list[PortBindingView] = []
-        for binding in snapshot.bindings:
-            if binding.pid not in service_pids or binding.is_devhub:
-                continue
-            result.append(
-                self._port_view(
-                    binding, service_id=runtime.service_id, service_name=service_name
-                )
-            )
-        return result
-
-    @staticmethod
-    def _service_pids(runtime: ServiceRuntime) -> set[int]:
-        """All visible process IDs in the service's process tree."""
-        if runtime.pid is None:
-            return set()
-        main = resolve_process(runtime.pid, runtime.process_create_time)
-        if main is None:
-            return set()
-        return {record.pid for record in collect_tree(main)}
-
-    @staticmethod
-    def _port_view(
-        binding: PortBinding,
-        service_id: str | None = None,
-        service_name: str | None = None,
-    ) -> PortBindingView:
-        return PortBindingView(
-            protocol=binding.protocol,
-            local_address=binding.local_address,
-            port=binding.port,
-            pid=binding.pid,
-            process_name=binding.process_name,
-            process_create_time=binding.process_create_time,
-            command=binding.command,
-            ppid=binding.ppid,
-            cwd=binding.cwd,
-            uid=binding.uid,
-            is_devhub=binding.is_devhub,
-            service_id=service_id,
-            service_name=service_name,
         )
 
     def _delete_secrets_quietly(self, service_id: str, keys: list[str]) -> None:

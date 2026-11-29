@@ -9,6 +9,7 @@ import psutil
 
 from app.core.logging import get_logger
 from app.core.time import utcnow
+from app.domain import ACTIVE_SERVICE_STATUSES, parse_service_status
 from app.services.port_scanner import PortBinding
 from app.services.process_tree import collect_tree, get_process, identity_matches
 
@@ -64,10 +65,6 @@ class ResourceMonitor:
         with self._lock:
             return self._service_metrics.get(service_id)
 
-    def all_service_metrics(self) -> dict[str, ServiceMetrics]:
-        with self._lock:
-            return dict(self._service_metrics)
-
     def get_system_metrics(self) -> SystemMetrics:
         with self._lock:
             return SystemMetrics(**vars(self._system_metrics))
@@ -85,7 +82,7 @@ class ResourceMonitor:
         for target in targets:
             if target.pid is None:
                 continue
-            if target.status not in ("RUNNING", "STARTING", "STOPPING", "UNKNOWN"):
+            if parse_service_status(target.status) not in ACTIVE_SERVICE_STATUSES:
                 continue
             main = get_process(target.pid)
             if main is None:

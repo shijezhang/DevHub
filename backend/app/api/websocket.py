@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from app.core.time import iso_z, utcnow
+from app.services.realtime_events import hello, pong
 
 router = APIRouter()
 
@@ -14,21 +14,12 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     await hub.connect(websocket)
     try:
         await websocket.send_json(
-            {
-                "type": "hello",
-                "timestamp": iso_z(utcnow()),
-                "data": {
-                    "version": container.settings.version,
-                    "connections": hub.connection_count,
-                },
-            }
+            hello(container.settings.version, hub.connection_count)
         )
         while True:
             message = await websocket.receive_text()
             if message.strip().lower() == "ping":
-                await websocket.send_json(
-                    {"type": "pong", "timestamp": iso_z(utcnow()), "data": {}}
-                )
+                await websocket.send_json(pong())
     except WebSocketDisconnect:
         pass
     except Exception:

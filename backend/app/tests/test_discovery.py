@@ -270,3 +270,56 @@ def test_dismiss_hides_candidate(client, spawn_process, tmp_path):
 
     after = client.get("/api/v1/discovery/candidates").json()["candidates"]
     assert all(item["id"] != candidate["id"] for item in after)
+
+
+def test_concurrent_claim_registers_only_one_service(
+    container, spawn_process, tmp_path
+):
+    import threading
+
+    from app.core.errors import ConflictError
+    from app.core.time import utcnow
+    from app.schemas.discovery import ClaimRequest, DiscoveryCandidate
+
+    workdir = tmp_path / "race"
+    workdir.mkdir()
+    process = spawn_process(
+        [sys.executable, "-u", "-c", "import time; time.sleep(30)"], cwd=workdir
+    )
+    time.sleep(0.3)
+    proc = psutil.Process(process.pid)
+    candidate = DiscoveryCandidate(
+        id="race-candidate",
+        name="Race",
+        pid=process.pid,
+        process_create_time=proc.create_time(),
+        process_name=proc.name(),
+        command=" ".join(proc.cmdline()),
+        cwd=str(workdir),
+        project_path=str(workdir),
+        ports=[],
+        uid=os.getuid(),
+        ppid=proc.ppid(),
+        discovered_at=utcnow(),
+    )
+    results: list[object] = []
+
+    def claim() -> None:
+        try:
+            results.append(
+                container.registry.adopt(candidate, ClaimRequest(name="Race"))
+            )
+        except ConflictError as exc:
+            results.append(exc)
+
+    threads = [threading.Thread(target=claim) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=5)
+
+    assert sum(isinstance(result, str) for result in results) == 1
+    assert sum(isinstance(result, ConflictError) for result in results) == 1
+    services = container.registry.list_items()
+    assert len(services) == 1
+    assert services[0].name == "Race"

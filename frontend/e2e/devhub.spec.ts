@@ -161,6 +161,10 @@ test("managed service lifecycle through the UI", async ({ page }) => {
     const detail = page.getByRole("dialog");
     await expect(detail.getByText(name).first()).toBeVisible();
 
+    await detail.getByRole("tab", { name: "Processes" }).click();
+    await expect(detail.getByRole("table")).toBeVisible({ timeout: 10_000 });
+    await expect(detail.getByText(/个可确认进程/)).toBeVisible();
+
     await detail.getByRole("tab", { name: "Logs" }).click();
     await expect(detail.getByText(/tick-e2e/).first()).toBeVisible({ timeout: 10_000 });
 

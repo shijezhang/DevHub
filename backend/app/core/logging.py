@@ -9,6 +9,9 @@ _CONFIGURED = False
 
 def configure_logging(log_file: Path) -> None:
     global _CONFIGURED
+    if _CONFIGURED:
+        return
+
     log_file.parent.mkdir(parents=True, exist_ok=True)
     formatter = logging.Formatter(
         "%(asctime)s %(levelname)-7s %(name)s: %(message)s",
@@ -22,9 +25,6 @@ def configure_logging(log_file: Path) -> None:
 
     console_handler = logging.StreamHandler()
     console_handler.setFormatter(formatter)
-
-    if _CONFIGURED:
-        return
 
     root = logging.getLogger()
     root.setLevel(logging.INFO)
