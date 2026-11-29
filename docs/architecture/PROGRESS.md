@@ -22,7 +22,7 @@
 | B7 | 脚本公共库抽取 | DONE | bash -n | d8b2cc0 |
 | B8 | Schema 创建/更新校验归一化 | DONE | 46 passed / ruff | 2af8fb7 |
 | B9 | 前端详情/发现组件拆分 | DONE | build + 5 E2E | 8d9fab0 |
-| B10 | 文档同步与最终验证 | DONE | 54 pytest / ruff / build / 5 E2E / start.sh 冒烟 / 独立复审 | 30d7cac |
+| B10 | 文档同步与最终验证 | DONE | 54 pytest / ruff / build / 5 E2E / start.sh 冒烟 / 独立复审 | 49d8094 |
 
 > Commit 列在对应提交后填写；最终提交中保留本表。
 
