@@ -6,6 +6,7 @@ import time
 import psutil
 
 from app.repositories.service_repository import ServiceRepository
+from app.services.process_tree import ProcessState
 from app.tests.conftest import create_service, python_command
 
 
@@ -278,3 +279,32 @@ def test_managed_stop_cleans_residual_group_after_leader_exit(
     detail = client.get(f"/api/v1/services/{service['id']}").json()
     assert detail["runtime"]["status"] == "STOPPED"
     assert detail["runtime"]["pid"] is None
+
+
+def test_reconcile_marks_unknown_when_identity_is_unreadable(
+    client, container, monkeypatch
+):
+    service = create_service(client, name="Unreadable")
+    started = client.post(f"/api/v1/services/{service['id']}/start")
+    assert started.status_code == 200, started.text
+    pid = client.get(f"/api/v1/services/{service['id']}").json()["runtime"]["pid"]
+    assert pid
+
+    monkeypatch.setattr(
+        "app.services.process_supervisor.inspect_process",
+        lambda *args, **kwargs: ProcessState.ACCESS_DENIED,
+    )
+    changes = container.supervisor.reconcile()
+    assert any(change.status == "UNKNOWN" for change in changes)
+
+    detail = client.get(f"/api/v1/services/{service['id']}").json()
+    assert detail["runtime"]["status"] == "UNKNOWN"
+    assert detail["runtime"]["pid"] == pid
+    assert client.delete(f"/api/v1/services/{service['id']}").status_code == 409
+    rejected = client.post(f"/api/v1/services/{service['id']}/stop", json={})
+    assert rejected.status_code == 409
+
+    monkeypatch.undo()
+    stopped = client.post(f"/api/v1/services/{service['id']}/stop", json={})
+    assert stopped.status_code == 200
+    assert stopped.json()["status"] == "STOPPED"

@@ -213,7 +213,11 @@ export function ServiceDetailDrawer({
               className="ml-auto text-rose-300 hover:bg-rose-500/10 hover:text-rose-200"
               onClick={() => setDeleteOpen(true)}
               disabled={!deletable}
-              title={deletable ? "删除服务登记" : "运行中的服务不能删除，请先停止"}
+              title={
+                deletable
+                  ? "删除服务登记"
+                  : "运行中或状态未知的服务不能删除，请先停止"
+              }
             >
               <Trash2 className="h-3.5 w-3.5" />
               删除

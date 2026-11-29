@@ -6,6 +6,7 @@ const ACTIVE_FOR_DELETE: readonly ServiceStatus[] = [
   "RUNNING",
   "STARTING",
   "STOPPING",
+  "UNKNOWN",
 ];
 
 export function isServiceRunning(status: ServiceStatus): boolean {

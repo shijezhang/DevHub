@@ -2,9 +2,17 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Iterable
 
 import psutil
+
+
+class ProcessState(str, Enum):
+    ALIVE = "ALIVE"
+    GONE = "GONE"
+    ACCESS_DENIED = "ACCESS_DENIED"
+    IDENTITY_CHANGED = "IDENTITY_CHANGED"
 
 
 @dataclass
@@ -43,6 +51,40 @@ def identity_matches(proc: psutil.Process, expected_create_time: float | None) -
     except (psutil.NoSuchProcess, psutil.ZombieProcess, psutil.AccessDenied):
         return False
     return abs(actual - expected_create_time) <= 0.05
+
+
+def inspect_process(
+    pid: int | None, expected_create_time: float | None
+) -> ProcessState:
+    """Classify a process without collapsing permission errors into "gone"."""
+    if pid is None:
+        return ProcessState.GONE
+    try:
+        proc = psutil.Process(pid)
+        try:
+            create_time = proc.create_time()
+        except (psutil.NoSuchProcess, psutil.ZombieProcess):
+            return ProcessState.GONE
+        except psutil.AccessDenied:
+            return ProcessState.ACCESS_DENIED
+        if (
+            expected_create_time is not None
+            and abs(create_time - expected_create_time) > 0.05
+        ):
+            return ProcessState.IDENTITY_CHANGED
+        try:
+            status = proc.status()
+        except (psutil.NoSuchProcess, psutil.ZombieProcess):
+            return ProcessState.GONE
+        except psutil.AccessDenied:
+            return ProcessState.ACCESS_DENIED
+        if status in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
+            return ProcessState.GONE
+        return ProcessState.ALIVE
+    except (psutil.NoSuchProcess, psutil.ZombieProcess, ValueError):
+        return ProcessState.GONE
+    except psutil.AccessDenied:
+        return ProcessState.ACCESS_DENIED
 
 
 def resolve_process(pid: int | None, expected_create_time: float | None) -> psutil.Process | None:

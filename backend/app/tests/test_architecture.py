@@ -50,6 +50,7 @@ ALLOWED_PSUTIL_FILES = {
     "services/resource_monitor.py",
 }
 ALLOWED_SIGNAL_FILES = {"services/process_supervisor.py"}
+ALLOWED_GROUP_PROBE_FILES = {"services/process_tree.py"}
 ALLOWED_SHELL_SPLIT_FILES = {
     "services/discovery_engine.py",  # display-only command parsing
     "services/start_config.py",  # canonical start configuration validation
@@ -123,8 +124,17 @@ def test_process_apis_stay_inside_their_owner():
                 and isinstance(func.value, ast.Name)
                 and func.value.id == "os"
                 and func.attr in {"kill", "killpg"}
-                and rel not in ALLOWED_SIGNAL_FILES
             ):
+                if rel in ALLOWED_SIGNAL_FILES:
+                    continue
+                if (
+                    rel in ALLOWED_GROUP_PROBE_FILES
+                    and func.attr == "killpg"
+                    and len(node.args) >= 2
+                    and isinstance(node.args[1], ast.Constant)
+                    and node.args[1].value == 0
+                ):
+                    continue
                 violations.append(f"{rel} calls os.{func.attr}")
     assert violations == [], "\n".join(violations)
 

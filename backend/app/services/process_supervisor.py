@@ -38,11 +38,13 @@ from app.services.log_manager import LogManager
 from app.services.port_attribution import ports_by_pid
 from app.services.port_scanner import PortScanner
 from app.services.process_tree import (
+    ProcessState,
     collect_tree,
     command_fingerprint,
     get_process,
     group_has_live_members,
     identity_matches,
+    inspect_process,
     process_uid,
     resolve_process,
 )
@@ -150,8 +152,10 @@ class ProcessSupervisor:
                             )
                         )
                     continue
-                proc = resolve_process(runtime.pid, runtime.process_create_time)
-                if proc is not None:
+                state = inspect_process(
+                    runtime.pid, runtime.process_create_time
+                )
+                if state is ProcessState.ALIVE:
                     if parse_service_status(runtime.status) != ServiceStatus.RUNNING:
                         runtime.status = ServiceStatus.RUNNING.value
                         runtime.last_seen_at = utcnow()
@@ -163,6 +167,20 @@ class ProcessSupervisor:
                                 None,
                             )
                         )
+                elif state is ProcessState.ACCESS_DENIED:
+                    runtime.status = ServiceStatus.UNKNOWN.value
+                    runtime.last_error = (
+                        "无法读取进程身份（权限不足），无法确认服务状态。"
+                    )
+                    runtime.last_seen_at = utcnow()
+                    changes.append(
+                        StatusChange(
+                            service.id,
+                            service.name,
+                            ServiceStatus.UNKNOWN.value,
+                            runtime.last_error,
+                        )
+                    )
                 else:
                     exit_code = None
                     popen = self._processes.pop(service.id, None)
@@ -211,9 +229,9 @@ class ProcessSupervisor:
                     != ManagementMode.MANAGED
                 ):
                     continue
-                if runtime.pid is not None and resolve_process(
+                if runtime.pid is not None and inspect_process(
                     runtime.pid, runtime.process_create_time
-                ):
+                ) in (ProcessState.ALIVE, ProcessState.ACCESS_DENIED):
                     continue
                 if self._has_residual_group(service, runtime):
                     continue
@@ -251,10 +269,10 @@ class ProcessSupervisor:
                 if service.id in busy or runtime.pid is None:
                     continue
                 now = utcnow()
-                proc = get_process(runtime.pid)
-                if proc is not None and identity_matches(
-                    proc, runtime.process_create_time
-                ):
+                state = inspect_process(
+                    runtime.pid, runtime.process_create_time
+                )
+                if state is ProcessState.ALIVE:
                     runtime.last_seen_at = now
                     if parse_service_status(runtime.status) == ServiceStatus.UNKNOWN:
                         runtime.status = ServiceStatus.RUNNING.value
@@ -269,7 +287,35 @@ class ProcessSupervisor:
                         )
                     continue
 
-                if proc is None and self._has_residual_group(service, runtime):
+                if state is ProcessState.ACCESS_DENIED:
+                    message = (
+                        "无法读取进程身份（权限不足），无法确认服务状态。"
+                    )
+                    previous = parse_service_status(runtime.status)
+                    previous_error = runtime.last_error
+                    runtime.status = ServiceStatus.UNKNOWN.value
+                    runtime.last_error = message
+                    runtime.last_seen_at = now
+                    if previous != ServiceStatus.UNKNOWN or previous_error != message:
+                        events.add(
+                            "service.identity_unverified",
+                            message,
+                            service_id=service.id,
+                            metadata={"pid": runtime.pid},
+                        )
+                        changes.append(
+                            StatusChange(
+                                service.id,
+                                service.name,
+                                ServiceStatus.UNKNOWN.value,
+                                message,
+                            )
+                        )
+                    continue
+
+                if state is ProcessState.GONE and self._has_residual_group(
+                    service, runtime
+                ):
                     message = (
                         "主进程已退出，但服务进程组仍有残留成员；"
                         "请执行停止以清理。"
@@ -319,9 +365,7 @@ class ProcessSupervisor:
                     self._clear_identity(runtime)
                     continue
 
-                if proc is not None and not identity_matches(
-                    proc, runtime.process_create_time
-                ):
+                if state is ProcessState.IDENTITY_CHANGED:
                     expected_create_time = runtime.process_create_time
                     runtime.status = ServiceStatus.STOPPED.value
                     runtime.last_error = (
@@ -418,10 +462,14 @@ class ProcessSupervisor:
             raise ValidationError(config.problem)
         argv = list(config.argv)
 
-        if runtime.pid is not None and resolve_process(
-            runtime.pid, runtime.process_create_time
-        ):
-            raise ConflictError("服务当前已在运行，请刷新状态后重试。")
+        if runtime.pid is not None:
+            state = inspect_process(runtime.pid, runtime.process_create_time)
+            if state is ProcessState.ACCESS_DENIED:
+                raise ConflictError(
+                    "服务进程状态无法确认（权限不足），请刷新状态后重试。"
+                )
+            if state is ProcessState.ALIVE:
+                raise ConflictError("服务当前已在运行，请刷新状态后重试。")
         if self._has_residual_group(service, runtime):
             raise ConflictError(
                 "服务主进程已退出，但残留进程组仍在运行；请先执行停止以清理。"
@@ -560,6 +608,14 @@ class ProcessSupervisor:
         if runtime.pid is None:
             self._set_status(service_id, ServiceStatus.STOPPED.value, last_error=None)
             return OperationOutcome(service_id, ServiceStatus.STOPPED.value, "服务当前未运行。")
+
+        state = inspect_process(runtime.pid, runtime.process_create_time)
+        if state is ProcessState.ACCESS_DENIED:
+            message = "无法读取目标进程身份（权限不足），已拒绝终止操作。请刷新状态。"
+            self._set_status(
+                service_id, ServiceStatus.UNKNOWN.value, last_error=message
+            )
+            raise ProcessIdentityError(message)
 
         proc = get_process(runtime.pid)
         if proc is None:

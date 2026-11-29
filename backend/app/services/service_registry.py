@@ -27,7 +27,11 @@ from app.schemas.service import (
 from app.services.keychain_manager import KeychainManager
 from app.services.port_attribution import attribute_ports
 from app.services.port_scanner import PortBinding, PortScanner
-from app.services.process_tree import group_has_live_members, resolve_process
+from app.services.process_tree import (
+    ProcessState,
+    group_has_live_members,
+    inspect_process,
+)
 from app.services.resource_monitor import ResourceMonitor
 from app.services.service_views import metrics_view, port_view, runtime_view
 from app.services.start_config import auto_start_problem, inspect_start_config
@@ -111,7 +115,10 @@ class ServiceRegistry:
     def _adopt_locked(
         self, candidate: DiscoveryCandidate, request: ClaimRequest
     ) -> str:
-        if resolve_process(candidate.pid, candidate.process_create_time) is None:
+        if (
+            inspect_process(candidate.pid, candidate.process_create_time)
+            is not ProcessState.ALIVE
+        ):
             raise ConflictError("候选进程已退出或 PID 身份已变化，无法认领。")
 
         service_id = str(uuid.uuid4())
@@ -251,10 +258,12 @@ class ServiceRegistry:
     # ------------------------------------------------------------------ delete
     def delete(self, service_id: str) -> None:
         service, runtime = self._load(service_id)
-        if runtime.pid is not None and resolve_process(
-            runtime.pid, runtime.process_create_time
-        ):
-            raise ConflictError("服务正在运行，不能直接删除。请先停止服务。")
+        if runtime.pid is not None:
+            state = inspect_process(runtime.pid, runtime.process_create_time)
+            if state in (ProcessState.ALIVE, ProcessState.ACCESS_DENIED):
+                raise ConflictError(
+                    "服务正在运行或状态无法确认，不能直接删除。请先停止服务。"
+                )
         if (
             parse_management_mode(service.management_mode) == ManagementMode.MANAGED
             and runtime.pgid is not None
