@@ -12,6 +12,7 @@ from typing import Callable, Iterable
 from app.core.database import Database
 from app.core.errors import ConflictError, NotFoundError
 from app.core.time import utcnow
+from app.domain import ManagementMode, ServiceStatus
 from app.models.service import Service
 from app.models.service_runtime import ServiceRuntime
 from app.repositories.event_repository import EventRepository
@@ -377,7 +378,7 @@ class DiscoveryEngine:
                 web_url=web_url,
                 health_check_url=None,
                 auto_start=False,
-                management_mode="ADOPTED",
+                management_mode=ManagementMode.ADOPTED.value,
                 env_json="{}",
                 secret_env_keys_json="[]",
                 is_deleted=False,
@@ -385,7 +386,7 @@ class DiscoveryEngine:
             repo.add(service)
             runtime = ServiceRuntime(
                 service_id=service_id,
-                status="RUNNING",
+                status=ServiceStatus.RUNNING.value,
                 pid=candidate.pid,
                 process_create_time=candidate.process_create_time,
                 pgid=None,

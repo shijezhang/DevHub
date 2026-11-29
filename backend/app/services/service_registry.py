@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import urllib.error
 import urllib.request
 import uuid
@@ -10,11 +9,16 @@ from app.core.database import Database
 from app.core.errors import ConflictError, NotFoundError, ValidationError
 from app.core.logging import get_logger
 from app.core.time import seconds_since, utcnow
+from app.domain import (
+    ServiceStatus,
+    parse_management_mode,
+    parse_service_status,
+)
 from app.models.service import Service
 from app.models.service_runtime import ServiceRuntime
 from app.repositories.event_repository import EventRepository
 from app.repositories.service_repository import ServiceRepository
-from app.schemas.common import HealthCheckResult, ManagementMode, ServiceStatus
+from app.schemas.common import HealthCheckResult
 from app.schemas.monitoring import (
     PortBindingView,
     PortsResponse,
@@ -31,6 +35,7 @@ from app.services.keychain_manager import KeychainManager
 from app.services.port_scanner import PortBinding, PortScanner
 from app.services.process_tree import collect_tree, resolve_process
 from app.services.resource_monitor import ResourceMonitor
+from app.services.start_config import auto_start_problem, inspect_start_config
 
 logger = get_logger("devhub.registry")
 
@@ -117,9 +122,7 @@ class ServiceRegistry:
         if "name" in fields and payload.name is None:
             raise ValidationError("服务名称不能为空。")
 
-        old_secret_keys: set[str] = set(
-            json.loads(service.secret_env_keys_json or "[]")
-        )
+        old_secret_keys: set[str] = set(service.secret_env_keys)
         secret_set = dict(payload.secret_env or {})
         secret_delete = set(payload.secret_env_delete or [])
         resulting_keys = (old_secret_keys | set(secret_set.keys())) - secret_delete
@@ -189,7 +192,7 @@ class ServiceRegistry:
             runtime.pid, runtime.process_create_time
         ):
             raise ConflictError("服务正在运行，不能直接删除。请先停止服务。")
-        secret_keys = json.loads(service.secret_env_keys_json or "[]")
+        secret_keys = service.secret_env_keys
         with self.db.session() as session:
             repo = ServiceRepository(session)
             stored = repo.get(service_id)
@@ -219,21 +222,13 @@ class ServiceRegistry:
             if service is None:
                 raise NotFoundError("服务不存在或已被删除。")
         item = self._to_list_item(service, snapshot)
-        try:
-            env = json.loads(service.env_json or "{}")
-        except (TypeError, ValueError):
-            env = {}
-        try:
-            secret_keys = json.loads(service.secret_env_keys_json or "[]")
-        except (TypeError, ValueError):
-            secret_keys = []
         return ServiceDetail(
             **item.model_dump(),
             command=service.command,
             health_check_url=service.health_check_url,
-            env=env,
-            env_keys=sorted(env.keys()),
-            secret_env_keys=sorted(secret_keys),
+            env=service.env,
+            env_keys=sorted(service.env),
+            secret_env_keys=sorted(service.secret_env_keys),
             created_at=service.created_at,
             updated_at=service.updated_at,
         )
@@ -308,27 +303,19 @@ class ServiceRegistry:
     def _validate_auto_start(
         mode: str, command: str | None, working_directory: str | None
     ) -> None:
-        if mode != ManagementMode.MANAGED.value:
-            raise ValidationError("只有 Managed 服务可以设置自动启动。")
-        if not command or not working_directory:
-            raise ValidationError("自动启动需要完整的启动命令和工作目录。")
-        if not os.path.isdir(working_directory):
-            raise ValidationError("工作目录不存在，无法开启自动启动。")
-        import shlex
-
-        try:
-            if not shlex.split(command):
-                raise ValidationError("启动命令为空，无法开启自动启动。")
-        except ValueError as exc:
-            raise ValidationError(f"启动命令无法解析：{exc}") from exc
+        problem = auto_start_problem(mode, command, working_directory)
+        if problem:
+            raise ValidationError(problem)
 
     def _to_list_item(self, service: Service, snapshot) -> ServiceListItem:
         runtime = service.runtime
         if runtime is None:
             runtime_view = RuntimeView(status=ServiceStatus.STOPPED)
+            status = ServiceStatus.STOPPED
         else:
+            status = parse_service_status(runtime.status)
             runtime_view = RuntimeView(
-                status=ServiceStatus(runtime.status),
+                status=status,
                 pid=runtime.pid,
                 process_create_time=runtime.process_create_time,
                 pgid=runtime.pgid,
@@ -345,10 +332,10 @@ class ServiceRegistry:
         )
         metrics = self.monitor.get_service_metrics(service.id)
         metrics_view = None
-        if runtime is not None and runtime.status not in (
-            "RUNNING",
-            "STARTING",
-            "STOPPING",
+        if status not in (
+            ServiceStatus.RUNNING,
+            ServiceStatus.STARTING,
+            ServiceStatus.STOPPING,
         ):
             metrics = None
         if metrics is not None:
@@ -362,26 +349,24 @@ class ServiceRegistry:
             )
         uptime = (
             seconds_since(runtime.started_at)
-            if runtime is not None and runtime.status == "RUNNING" and runtime.started_at
+            if runtime is not None
+            and status == ServiceStatus.RUNNING
+            and runtime.started_at
             else None
         )
-        try:
-            tags = json.loads(service.tags_json or "[]")
-            expected_ports = json.loads(service.expected_ports_json or "[]")
-        except (TypeError, ValueError):
-            tags = []
-            expected_ports = []
         return ServiceListItem(
             id=service.id,
-            start_configuration_error=self._start_config_error(service),
+            start_configuration_error=inspect_start_config(
+                service.command, service.working_directory
+            ).problem,
             name=service.name,
             description=service.description,
             category=service.category,
-            tags=tags,
-            management_mode=ManagementMode(service.management_mode),
+            tags=service.tags,
+            management_mode=parse_management_mode(service.management_mode),
             auto_start=service.auto_start,
             web_url=service.web_url,
-            expected_ports=expected_ports,
+            expected_ports=service.expected_ports,
             project_path=service.project_path,
             working_directory=service.working_directory,
             runtime=runtime_view,
@@ -389,24 +374,6 @@ class ServiceRegistry:
             ports=ports,
             uptime_seconds=uptime,
         )
-
-    @staticmethod
-    def _start_config_error(service: Service) -> str | None:
-        import shlex
-
-        if not service.command or not service.command.strip():
-            return "未配置启动命令，无法启动"
-        if not service.working_directory:
-            return "未配置工作目录，无法启动"
-        if not os.path.isdir(service.working_directory):
-            return "工作目录不存在，无法启动"
-        try:
-            argv = shlex.split(service.command)
-        except ValueError as exc:
-            return f"启动命令无法解析：{exc}"
-        if not argv:
-            return "启动命令为空，无法启动"
-        return None
 
     def _ports_for(
         self, runtime: ServiceRuntime, snapshot, service_name: str

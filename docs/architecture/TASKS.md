@@ -6,8 +6,8 @@
 
 | ID | 任务 | 状态 | 验证 |
 |---|---|---|---|
-| G-01 | 建立架构地图、依赖规则、状态所有权文档 | PLANNED | 文档评审 |
-| G-02 | 启动配置校验单一实现（ADR-001） | PLANNED | pytest + API 测试 |
+| G-01 | 建立架构地图、依赖规则、状态所有权文档 | DONE | 文档评审 |
+| G-02 | 启动配置校验单一实现（ADR-001） | DONE | pytest + API 测试 |
 | G-03 | Service 写入所有权收敛到 Registry（ADR-002） | PLANNED | Discovery/API 测试 |
 | G-04 | 端口归属单一实现（ADR-003） | PLANNED | 子进程端口测试 |
 | G-05 | Dashboard 聚合下沉（ADR-004） | PLANNED | Dashboard API 测试 |
@@ -17,8 +17,8 @@
 | G-09 | 脚本公共逻辑抽取（ADR-008） | PLANNED | bash -n + E2E |
 | G-10 | 删除死代码与重复实现 | PLANNED | rg + pytest |
 | G-11 | 建立后端分层 AST 检查与前端架构检查 | PLANNED | test_architecture / check:arch |
-| G-12 | 修复重复配置 logging handler 泄漏 | PLANNED | 多 App 测试 |
-| G-13 | Service JSON 字段统一安全解码 | PLANNED | 单元测试 |
+| G-12 | 修复重复配置 logging handler 泄漏 | DONE | 多 App 测试 |
+| G-13 | Service JSON 字段统一安全解码 | DONE | 单元测试 |
 
 ## 待确认（需要产品决策）
 
