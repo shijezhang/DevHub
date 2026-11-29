@@ -21,6 +21,9 @@
 | G-13 | Service JSON 字段统一安全解码 | DONE | 单元测试 |
 | G-14 | ServiceCreate/ServiceUpdate 字段归一化复用同一实现 | DONE | pytest |
 | G-15 | 服务详情抽屉与 Discovery 页面组件拆分 | DONE | build + E2E |
+| G-16 | 状态字面量、Discovery/Scheduler 所有权防回归检查 | DONE | test_architecture |
+| G-17 | Service 管理模式徽章统一为领域组件 | DONE | build |
+| G-18 | 复审补齐：Scheduler/Discovery.sync 直测、Dashboard API、进程树 E2E | DONE | pytest / E2E |
 
 ## 待确认（需要产品决策）
 
@@ -36,6 +39,7 @@
 |---|---|---|---|
 | O-01 | 为前端增加 Vitest 单元测试，覆盖 `lib/service-state.ts` / `lib/dashboard.ts` | 派生规则回归保护 | 新依赖与测试配置 |
 | O-02 | Vite 手动分包，降低 947 KB 单 chunk | 首屏加载 | 构建配置变更，需 E2E 回归 |
-| O-03 | 将 `schemas/service.py` 的创建/更新校验辅助函数抽为共享模块 | 减少两个类之间的复制 | 低；当前复制较克制 |
 | O-04 | 评估 log pump 生命周期登记，便于诊断孤儿泵进程 | 可观测性 | 需要新的运行时状态 |
 | O-05 | 把后端 `Settings` 重命名为 `AppConfig`，避免与用户设置混淆 | 命名清晰 | 大范围 import 变更，收益有限 |
+| O-06 | 两个并发认领请求可能为同一候选创建重复 Adopted Service；重复登记还会导致端口归属只取最后一个服务。可在事务内二次校验或加唯一约束 | 数据一致性 | 需要迁移与冲突错误映射；当前为既有竞态，未在治理中改变 |
+| O-07 | 健康检查（外部 HTTP GET）仍在 ServiceRegistry 内，可拆为独立服务 | 内聚性 | 低；当前实现稳定，拆分收益有限 |

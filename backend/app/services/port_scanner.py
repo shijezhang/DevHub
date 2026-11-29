@@ -264,17 +264,11 @@ class PortScanner:
                 errors.append(f"lsof 返回错误：{message}")
         raw = parse_lsof_output(completed.stdout or "")
 
-        metadata_cache = self._metadata_cache
-        now = time.monotonic()
         result: list[PortBinding] = []
         for item in raw:
-            metadata = None
-            if item.pid is not None:
-                cached = metadata_cache.get(item.pid)
-                if cached is None or now - cached[0] > METADATA_TTL_SECONDS:
-                    metadata = self.get_process_metadata(item.pid)
-                else:
-                    metadata = cached[1]
+            metadata = (
+                self.get_process_metadata(item.pid) if item.pid is not None else None
+            )
             result.append(
                 PortBinding(
                     protocol="tcp",

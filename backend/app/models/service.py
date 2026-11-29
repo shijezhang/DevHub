@@ -9,6 +9,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base, UTCDateTime
 from app.core.time import utcnow
+from app.domain import ManagementMode
 
 if TYPE_CHECKING:
     from app.models.service_runtime import ServiceRuntime
@@ -38,7 +39,7 @@ class Service(Base):
     health_check_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     auto_start: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     management_mode: Mapped[str] = mapped_column(
-        String(16), nullable=False, default="MANAGED"
+        String(16), nullable=False, default=ManagementMode.MANAGED.value
     )
     env_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     secret_env_keys_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")

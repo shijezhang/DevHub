@@ -41,6 +41,7 @@ core → 第三方库与标准库（不得导入 app.api / app.services / app.re
 | 端口归属 | `services/port_attribution.py` | 基于服务进程树与 PID/create_time 计算；其他模块不得自行实现 |
 | Dashboard 聚合 | `DashboardService` | 汇总注册表、指标、扫描快照 |
 | 实时事件契约 | `services/realtime_events.py` | 事件类型常量与 payload 构造；调度器与路由共用 |
+| 独立事件记录 | `services/event_log.py` | 调度器的候选事件事务边界；Registry/Supervisor 在自身事务内写事件 |
 | 后端运行循环 | `services/scheduler.py` | 扫描/采样循环；只调用服务模块，不直接访问系统或 SQL |
 | 前端服务端状态 | `frontend/src/context/DevHubContext.tsx` | 页面只读取派生数据，不自行维护后端状态的副本 |
 | 前端状态/动作规则 | `frontend/src/lib/service-state.ts` | 运行态、可执行动作、uptime 的唯一前端实现 |
@@ -82,9 +83,29 @@ REST 请求
 - `src/api/client.ts` 是唯一调用 `fetch` 的模块；`src/api/types.ts` 是唯一 API 类型来源。
 - `src/api/events.ts` 是实时事件名的唯一前端来源，与后端 `EVENT_TYPES` 由契约测试比对。
 - `src/context/DevHubContext.tsx` 是唯一创建 WebSocket 的模块。
-- `src/lib/` 不依赖 React 组件与 API 客户端；`src/components/ui/` 不依赖业务 API。
+- `src/lib/` 不依赖 React 组件与 API 客户端；`src/components/ui/` 只放通用原语，不依赖业务 API。
+- 领域组件放在 `src/components/`（例如 `status-badge.tsx`），不放入 `ui/`。
 - 页面通过 `lib/service-state.ts` 与 `lib/dashboard.ts` 派生视图，避免同一规则多处复制。
+- 详情抽屉的四个 Tab 拆在 `features/services/detail/`；Discovery 的卡片、其他端口表、认领弹窗拆在独立文件。
 - `npm run check:arch` 执行上述静态约束；`npm run build` 会先运行该检查。
+
+## 可执行检查
+
+`backend/app/tests/test_architecture.py` 检查：
+
+- 分层 import 方向（core/models/schemas/repositories/services/api）。
+- `subprocess` / `psutil` / `signal` / `os.kill` 的允许文件边界。
+- `ServiceStatus` / `ManagementMode` 只在 `domain.py` 定义，业务代码不得使用状态字符串字面量。
+- 启动配置解析（`shlex.split`）只在 `start_config.py` 与 Discovery 的只读命令展示中。
+- Discovery 不依赖持久化；Scheduler 不直接访问数据库/模型/仓库。
+- 前端 `api/events.ts` 的事件集合与后端 `EVENT_TYPES` 完全一致。
+
+`frontend/scripts/check-architecture.mjs` 检查：
+
+- `fetch` 只在 `api/client.ts`，`WebSocket` 只在 `context/DevHubContext.tsx`。
+- `api/types.ts` 不依赖其他模块；`lib/` 不依赖 API 客户端、context、组件或 features。
+- `components/ui/` 不依赖业务 API/context/features。
+- 事件名字面量只允许出现在 `api/events.ts`；禁止 `@ts-ignore` / `@ts-nocheck`。
 
 ## 已批准的有意重复
 

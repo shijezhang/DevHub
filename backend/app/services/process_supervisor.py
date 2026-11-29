@@ -32,7 +32,7 @@ from app.models.service import Service
 from app.models.service_runtime import ServiceRuntime
 from app.repositories.event_repository import EventRepository
 from app.repositories.service_repository import ServiceRepository
-from app.schemas.monitoring import ProcessNode
+from app.schemas.monitoring import ActionResult, ProcessNode
 from app.services.keychain_manager import KeychainManager
 from app.services.log_manager import LogManager
 from app.services.port_attribution import ports_by_pid
@@ -63,6 +63,14 @@ class OperationOutcome:
     status: str
     message: str
     still_running: bool = False
+
+    def to_view(self) -> ActionResult:
+        return ActionResult(
+            service_id=self.service_id,
+            status=self.status,
+            message=self.message,
+            still_running=self.still_running,
+        )
 
 
 @dataclass

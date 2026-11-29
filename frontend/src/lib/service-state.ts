@@ -8,6 +8,10 @@ const ACTIVE_FOR_DELETE: readonly ServiceStatus[] = [
   "STOPPING",
 ];
 
+export function isServiceRunning(status: ServiceStatus): boolean {
+  return status === "RUNNING";
+}
+
 export function isServiceRunningLike(status: ServiceStatus): boolean {
   return RUNNING_LIKE.includes(status);
 }

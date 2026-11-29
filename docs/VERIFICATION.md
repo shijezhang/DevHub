@@ -149,3 +149,26 @@ E2E 使用 `scripts/e2e-server.sh` 启动独立临时数据目录，`afterEach` 
 - Discovery 候选识别包含命令行特征启发式：在未配置开发目录时，其他项目中的 node/python 监听进程也可能成为候选；用户可忽略或认领前核对。
 - 服务健康检查仅支持简单 HTTP(S) GET，不提供自动重启。
 - 前端未实现批量启停（PRD 非必需）。
+
+## 2026-11-30 架构治理复核
+
+验证环境沿用上文 macOS 26.6 / Apple Silicon。本轮重构未改变产品范围、API 路径、数据库结构或
+安全边界；以下为当前工作树的复验结果。
+
+- 后端：`pytest backend/app/tests` 共 54 项通过（原 34 项 + 领域规则、端口归属、调度器循环、
+  Dashboard API 与架构约束测试）。
+- 静态检查：`uvx ruff check backend` 通过。
+- 前端：`npm run check:arch` 通过；`npm run build` 通过（tsc + Vite，JS gzip 约 310 KB）。
+- E2E：`npm run test:e2e` 5 项通过（10.8s），覆盖 Dashboard/导航、WebSocket 重连、Settings 持久化、
+  Discovery 扫描、Managed 服务创建→启动→进程树→日志→停止→删除。
+- 启动脚本：`DEVHUB_DATA_DIR=<临时目录> DEVHUB_NO_OPEN=1 ./start.sh` 冒烟通过；健康检查 200、
+  根路径返回构建后的前端、SQLite 与日志目录正确创建、SIGINT 退出码 0。
+- 迁移：`devhub_migrate` 在全新临时数据目录执行成功。
+- 脚本语法：`bash -n` 覆盖 `start.sh`、`scripts/setup.sh`、`scripts/dev.sh`、`scripts/e2e-server.sh`、
+  `scripts/lib.sh`。
+- 架构约束：`test_architecture.py` 检查分层方向、进程 API 白名单、状态/模式字面量、启动配置解析、
+  Discovery/Scheduler 存储边界与前后端事件契约；`check:arch` 检查前端依赖方向、fetch/WebSocket
+  位置与事件字面量。
+
+已知交互收敛（非功能缺失）：详情抽屉的 Processes/Logs 状态在切换 Tab 时重置，离开 Tab 即停止
+后台轮询；日志行数选择与自动刷新开关不再跨 Tab 保留。

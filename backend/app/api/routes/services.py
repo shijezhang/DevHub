@@ -75,12 +75,7 @@ async def start_service(
     await container.hub.broadcast(
         status_changed(outcome.service_id, outcome.status, outcome.message)
     )
-    return ActionResult(
-        service_id=outcome.service_id,
-        status=outcome.status,
-        message=outcome.message,
-        still_running=outcome.still_running,
-    )
+    return outcome.to_view()
 
 
 @router.post("/{service_id}/stop", response_model=ActionResult)
@@ -99,12 +94,7 @@ async def stop_service(
     await container.hub.broadcast(
         status_changed(outcome.service_id, outcome.status, outcome.message)
     )
-    return ActionResult(
-        service_id=outcome.service_id,
-        status=outcome.status,
-        message=outcome.message,
-        still_running=outcome.still_running,
-    )
+    return outcome.to_view()
 
 
 @router.post("/{service_id}/restart", response_model=ActionResult)
@@ -120,19 +110,13 @@ async def restart_service(
     await container.hub.broadcast(
         status_changed(outcome.service_id, outcome.status, outcome.message)
     )
-    return ActionResult(
-        service_id=outcome.service_id,
-        status=outcome.status,
-        message=outcome.message,
-        still_running=outcome.still_running,
-    )
+    return outcome.to_view()
 
 
 @router.get("/{service_id}/processes", response_model=ServiceProcesses)
 def service_processes(
     service_id: str, container: Container = Depends(get_container)
 ) -> ServiceProcesses:
-    container.registry.detail(service_id)
     return ServiceProcesses(
         service_id=service_id,
         processes=container.supervisor.processes_for(service_id),
@@ -166,7 +150,7 @@ def service_logs(
 def service_metrics(
     service_id: str, container: Container = Depends(get_container)
 ) -> ServiceMetricsView:
-    container.registry.detail(service_id)
+    container.registry.require(service_id)
     return metrics_view_or_empty(container.monitor.get_service_metrics(service_id))
 
 

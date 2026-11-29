@@ -130,3 +130,24 @@ def test_dashboard_empty_summary(client):
     assert body["registered_services"] == 0
     assert body["active_ports"] == 0
     assert body["last_scan_at"] is not None
+
+
+def test_unknown_service_subresources_return_404(client):
+    for path in ("metrics", "processes", "logs"):
+        response = client.get(f"/api/v1/services/missing/{path}")
+        assert response.status_code == 404, (path, response.text)
+    response = client.post("/api/v1/services/missing/health-check")
+    assert response.status_code == 404
+
+
+def test_dashboard_events_and_top_resources_are_served(client):
+    create_service(client, name="Dashboard Service")
+
+    events = client.get("/api/v1/dashboard/events").json()["events"]
+    assert any(event["event_type"] == "service.created" for event in events)
+
+    top = client.get("/api/v1/dashboard/top-resources")
+    assert top.status_code == 200
+    body = top.json()
+    assert body["cpu"] == []
+    assert body["memory"] == []

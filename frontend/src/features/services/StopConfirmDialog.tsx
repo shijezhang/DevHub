@@ -2,7 +2,7 @@ import { AlertTriangle, ShieldAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "@/api/client";
 import type { ServiceDetail, ServiceListItem } from "@/api/types";
-import { Badge } from "@/components/ui/badge";
+import { ManagementModeBadge } from "@/components/management-mode-badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -152,7 +152,7 @@ export function StopConfirmDialog({
             <div className="rounded-lg border border-white/[0.07] bg-ink-900/60 p-3 text-xs">
               <div className="flex items-center justify-between gap-3">
                 <span className="font-medium text-slate-200">{service.name}</span>
-                <Badge variant="violet">Adopted</Badge>
+                <ManagementModeBadge mode="ADOPTED" />
               </div>
               <dl className="mt-2 grid grid-cols-[64px_1fr] gap-x-3 gap-y-1.5 text-slate-500">
                 <dt>PID</dt>

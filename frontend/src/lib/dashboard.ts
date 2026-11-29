@@ -1,4 +1,5 @@
 import type { ServiceListItem, ServiceMetrics } from "@/api/types";
+import { isServiceRunning } from "@/lib/service-state";
 
 export interface RankedEntry {
   service: ServiceListItem;
@@ -10,7 +11,7 @@ export type MetricLookup = (service: ServiceListItem) => ServiceMetrics | null;
 export function runningServices(
   services: readonly ServiceListItem[],
 ): ServiceListItem[] {
-  return services.filter((service) => service.runtime.status === "RUNNING");
+  return services.filter((service) => isServiceRunning(service.runtime.status));
 }
 
 export function countActivePorts(services: readonly ServiceListItem[]): number {

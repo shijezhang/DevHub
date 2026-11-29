@@ -39,5 +39,4 @@ def test_attribute_ports_rejects_reused_pid_identity(spawn_process):
     assert attribution.ports_for("svc-1") == (current,)
     assert attribution.owner_for(current) == ("svc-1", "Svc")
     assert attribution.owner_for(reused) is None
-    assert attribution.service_pids["svc-1"] == frozenset({process.pid})
     assert ports_by_pid([current, reused]) == {process.pid: {8100, 8101}}

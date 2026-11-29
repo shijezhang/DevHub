@@ -8,6 +8,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base, UTCDateTime
 from app.core.time import utcnow
+from app.domain import ServiceStatus
 
 if TYPE_CHECKING:
     from app.models.service import Service
@@ -19,7 +20,9 @@ class ServiceRuntime(Base):
     service_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("services.id", ondelete="CASCADE"), primary_key=True
     )
-    status: Mapped[str] = mapped_column(String(16), nullable=False, default="STOPPED")
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default=ServiceStatus.STOPPED.value
+    )
     pid: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     process_create_time: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     pgid: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)

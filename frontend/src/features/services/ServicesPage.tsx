@@ -18,6 +18,7 @@ import {
   type ServiceMetrics,
 } from "@/api/types";
 import { PageHeader } from "@/components/layout/Layout";
+import { ManagementModeBadge } from "@/components/management-mode-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -398,11 +399,7 @@ export function ServicesPage() {
                         <StatusBadge status={service.runtime.status} />
                       </td>
                       <td>
-                        <Badge
-                          variant={service.management_mode === "MANAGED" ? "accent" : "violet"}
-                        >
-                          {service.management_mode === "MANAGED" ? "Managed" : "Adopted"}
-                        </Badge>
+                        <ManagementModeBadge mode={service.management_mode} />
                       </td>
                       <td>
                         <div className="flex flex-wrap gap-1">

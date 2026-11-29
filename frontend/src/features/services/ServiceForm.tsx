@@ -5,6 +5,7 @@ import type {
   ServiceDetail,
   ServiceUpdatePayload,
 } from "@/api/types";
+import { ManagementModeBadge } from "@/components/management-mode-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { InlineError } from "@/components/ui/feedback";
@@ -166,9 +167,7 @@ export function ServiceForm({
     <form onSubmit={handleSubmit} className="space-y-6">
       {isEdit && initial ? (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2 text-xs text-slate-500">
-          <Badge variant={initial.management_mode === "MANAGED" ? "accent" : "violet"}>
-            {initial.management_mode === "MANAGED" ? "Managed" : "Adopted"}
-          </Badge>
+          <ManagementModeBadge mode={initial.management_mode} />
           <span>
             {initial.management_mode === "MANAGED"
               ? "由 DevHub 启动和管理。"

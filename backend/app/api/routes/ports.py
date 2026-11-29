@@ -11,7 +11,4 @@ router = APIRouter(prefix="/ports", tags=["ports"])
 
 @router.get("/listening", response_model=PortsResponse)
 def listening_ports(container: Container = Depends(get_container)) -> PortsResponse:
-    # An explicit port listing is a refresh request: scan first so services
-    # started moments ago are visible, then reuse the shared snapshot.
-    container.scanner.scan()
-    return container.registry.ports_listing()
+    return container.registry.refresh_ports_listing()

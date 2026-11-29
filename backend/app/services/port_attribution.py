@@ -22,7 +22,6 @@ class PortAttribution:
     by_service: dict[str, tuple[PortBinding, ...]]
     by_pid: dict[int, tuple[str, str]]
     pid_create_time: dict[int, float]
-    service_pids: dict[str, frozenset[int]]
 
     def ports_for(self, service_id: str) -> tuple[PortBinding, ...]:
         return self.by_service.get(service_id, ())
@@ -48,7 +47,6 @@ def attribute_ports(
 ) -> PortAttribution:
     pid_owner: dict[int, tuple[str, str]] = {}
     pid_create_time: dict[int, float] = {}
-    service_pids: dict[str, frozenset[int]] = {}
 
     for service in services:
         runtime = service.runtime
@@ -57,14 +55,10 @@ def attribute_ports(
         main = resolve_process(runtime.pid, runtime.process_create_time)
         if main is None:
             continue
-        records = collect_tree(main)
-        pids: set[int] = set()
-        for record in records:
-            pids.add(record.pid)
+        for record in collect_tree(main):
             pid_owner[record.pid] = (service.id, service.name)
             if record.create_time is not None:
                 pid_create_time[record.pid] = record.create_time
-        service_pids[service.id] = frozenset(pids)
 
     by_service: dict[str, list[PortBinding]] = {}
     by_pid: dict[int, tuple[str, str]] = {}
@@ -88,7 +82,6 @@ def attribute_ports(
         by_service={key: tuple(value) for key, value in by_service.items()},
         by_pid=by_pid,
         pid_create_time=pid_create_time,
-        service_pids=service_pids,
     )
 
 

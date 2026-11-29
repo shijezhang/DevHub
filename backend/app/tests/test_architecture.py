@@ -163,6 +163,55 @@ def test_scheduler_lives_in_the_service_layer():
     assert (APP_ROOT / "services" / "scheduler.py").exists()
 
 
+def test_discovery_engine_is_persistence_free():
+    imported = _imports(APP_ROOT / "services" / "discovery_engine.py")
+    forbidden = [
+        module
+        for module in imported
+        if _matches(module, "app.core.database")
+        or _matches(module, "app.models")
+        or _matches(module, "app.repositories")
+    ]
+    assert forbidden == []
+
+
+def test_scheduler_does_not_touch_storage():
+    imported = _imports(APP_ROOT / "services" / "scheduler.py")
+    forbidden = [
+        module
+        for module in imported
+        if _matches(module, "app.core.database")
+        or _matches(module, "app.models")
+        or _matches(module, "app.repositories")
+    ]
+    assert forbidden == []
+
+
+def test_status_and_mode_literals_come_from_the_domain_enums():
+    literals = {
+        "RUNNING",
+        "STOPPED",
+        "STARTING",
+        "STOPPING",
+        "ERROR",
+        "UNKNOWN",
+        "MANAGED",
+        "ADOPTED",
+    }
+    violations: list[str] = []
+    for path in _app_modules():
+        if _relative(path) == "domain.py":
+            continue
+        for node in ast.walk(_tree(path)):
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and node.value in literals
+            ):
+                violations.append(f"{_relative(path)}:{node.lineno} uses {node.value!r}")
+    assert violations == [], "\n".join(violations)
+
+
 def test_frontend_event_contract_matches_backend():
     source = (PROJECT_ROOT / "frontend" / "src" / "api" / "events.ts").read_text(
         encoding="utf-8"

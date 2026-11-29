@@ -93,3 +93,33 @@
 - 决策：保留 `/dashboard/summary` 与 `/dashboard/top-resources` 作为对外契约；前端派生逻辑集中在
   `lib/dashboard.ts`。两端公式必须一致，修改时同步更新并跑后端 API 测试与前端构建。
 - 后果：接受一处有意重复，避免为了消除重复而引入额外轮询或破坏实时性。
+
+## ADR-011 创建与更新共享字段归一化
+
+- 状态：已采纳
+- 背景：`ServiceCreate` 与 `ServiceUpdate` 各自实现名称、路径、URL、标签、端口、环境变量校验，
+  规则容易在两端漂移。
+- 决策：在 `schemas/service.py` 用 `Annotated` + `AfterValidator` 定义字段类型
+  （`ServiceName`、`OptionalPath`、`Ports` 等），两个模型复用同一类型；Schema 只校验请求形状，
+  文件系统与 argv 校验仍由 `start_config.py` 负责。
+- 后果：新增或修改字段规则只改一个类型；创建/更新 API 的 422 语义保持一致。
+
+## ADR-012 前端页面按业务表面拆分
+
+- 状态：已采纳
+- 背景：`ServiceDetailDrawer` 同时管理四类数据与四段 UI；`DiscoveryPage` 内含卡片、表格和弹窗，
+  单文件接近 700 行，修改一个 Tab 需要理解全部状态。
+- 决策：详情抽屉拆为 `features/services/detail/` 下的 Overview/Processes/Logs/Configuration/DeleteDialog；
+  Discovery 拆为 CandidateCard、OtherPortsTable、ClaimDialog。Tab 自己持有轮询/日志状态，
+  切换 Tab 即停止后台请求。
+- 后果：每个文件只负责一个界面表面；Logs 的行数与自动刷新在离开 Tab 时重置（可接受的交互收敛）。
+
+## ADR-013 状态字面量与模块所有权可机器检查
+
+- 状态：已采纳
+- 背景：即使枚举存在，代码仍可能重新写 `"RUNNING"` 或在 Scheduler 中直接查数据库；
+  仅靠约定无法阻止回归。
+- 决策：架构测试扫描 AST：状态/模式字符串只允许出现在 `domain.py`；Discovery 与 Scheduler
+  禁止导入数据库/模型/仓库；进程 API 文件白名单；前端事件集合与后端比对。前端检查同时限制
+  `fetch`/`WebSocket`/事件字面量位置。
+- 后果：违规改动会在 pytest 或 `npm run build` 阶段失败；新增基础设施需要显式更新白名单。

@@ -7,6 +7,7 @@ import type {
   ServiceDetail,
   ServiceUpdatePayload,
 } from "@/api/types";
+import { ManagementModeBadge } from "@/components/management-mode-badge";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -178,11 +179,7 @@ export function ServiceDetailDrawer({
           <div className="flex flex-wrap items-center gap-2">
             <SheetTitle>{display.name}</SheetTitle>
             <StatusBadge status={status} />
-            <Badge
-              variant={display.management_mode === "MANAGED" ? "accent" : "violet"}
-            >
-              {display.management_mode === "MANAGED" ? "Managed" : "Adopted"}
-            </Badge>
+            <ManagementModeBadge mode={display.management_mode} />
             {display.auto_start ? <Badge variant="muted">自动启动</Badge> : null}
           </div>
           <SheetDescription className="mt-1">

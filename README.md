@@ -92,10 +92,11 @@ V1.0 的目标：日常开发中只打开 DevHub，就能知道本机开发服�
 ## 测试
 
 ```bash
-# 后端单元/集成测试（34 项）
+# 后端单元/集成测试（54 项，含架构约束）
 .venv/bin/python -m pytest backend/app/tests
 
-# 前端生产构建
+# 前端架构检查与生产构建
+cd frontend && npm run check:arch
 cd frontend && npm run build
 
 # 关键前端流程 Playwright 测试（5 项；自动构建并启动临时后端）
@@ -116,25 +117,27 @@ Browser (127.0.0.1)
    │ REST + WebSocket
    ▼
 FastAPI (app/main.py)
-   ├── API routes (app/api/)
-   ├── ServiceRegistry      CRUD、视图组装、Keychain 协调
-   ├── PortScanner          psutil + lsof 回退，共享内存快照
-   ├── DiscoveryEngine      候选识别、认领、本次忽略
-   ├── ProcessSupervisor    启停/重启/恢复、PID 身份校验、log pump
-   ├── ResourceMonitor      进程树 CPU/RSS/连接数、整机吞吐
-   ├── Scheduler            扫描与采样循环、WebSocket 广播
-   └── SQLite (SQLAlchemy)  服务、运行记录、事件、设置
+   ├── API routes (app/api/)           HTTP/WebSocket 适配层
+   ├── ServiceRegistry                Service 配置与认领的唯一写者
+   ├── PortScanner                    psutil + lsof 回退，共享内存快照
+   ├── DiscoveryEngine                只读候选识别与本次忽略
+   ├── ProcessSupervisor              启停/重启/恢复、PID 身份校验、log pump
+   ├── ResourceMonitor                进程树 CPU/RSS/连接数、整机吞吐
+   ├── DashboardService               Dashboard 聚合
+   ├── Scheduler (services/)          扫描与采样循环、WebSocket 广播
+   └── SQLite (SQLAlchemy)            服务、运行记录、事件、设置
 ```
 
 关键设计：
 
-- 扫描快照、资源指标、Discovery 候选都是内存状态，由 Scheduler 周期更新；SQLite 只持久化配置、运行身份和事件。
+- 扫描快照、资源指标、Discovery 候选都是内存状态，由 Scheduler 周期更新；SQLite 只持久化配置、运行身份和事件。Discovery 只读生成候选，认领与配置写入统一由 ServiceRegistry 执行。
 - 服务运行状态由后端根据真实进程计算，前端不维护独立状态。
 - WebSocket 推送指标、端口快照（含各服务进程树端口归属）、状态变化与事件；前端断线自动重连并重新拉取快照。端口每 3 秒扫描，资源每 2 秒采样，频率集中配置。
 - Managed 服务通过独立进程组管理；stdout/stderr 交给 detached log pump，避免 DevHub 退出破坏服务输出管道。
-- 端口归属按服务**进程树**计算（主进程及可确认子进程），而不是只看主 PID。
+- 端口归属按服务**进程树**计算（主进程及可确认子进程），并校验扫描到的 create_time；实现集中在 `services/port_attribution.py`。
+- 分层、状态字面量、进程 API 边界和前后端事件契约由架构测试与 `npm run check:arch` 强制执行。
 
-更多实现约定见 [`CLAUDE.md`](CLAUDE.md)，产品基准见 [`docs/DevHub_V1.0_PRD_Technical_Design.md`](docs/DevHub_V1.0_PRD_Technical_Design.md)。
+工程结构与决策见 [`docs/architecture/`](docs/architecture/)，更多实现约定见 [`CLAUDE.md`](CLAUDE.md)，产品基准见 [`docs/DevHub_V1.0_PRD_Technical_Design.md`](docs/DevHub_V1.0_PRD_Technical_Design.md)。
 
 ## API
 
@@ -157,18 +160,20 @@ FastAPI (app/main.py)
 backend/
   app/
     api/routes/        HTTP 路由（薄层）
-    core/              配置、数据库、调度、安全、实时推送、日志
+    core/              配置、数据库、安全、实时推送、日志
+    domain.py          状态/模式枚举与解析
     models/            SQLAlchemy 模型
     schemas/           Pydantic 输入输出
-    services/          扫描、发现、进程管理、监控、日志、Keychain
+    services/          扫描、发现、注册、进程、监控、Dashboard、调度
     repositories/      数据访问
-    tests/             pytest
+    tests/             pytest（含架构约束）
     log_pump.py        独立日志泵进程
   alembic/             数据库迁移
 frontend/
-  src/                 React 应用（pages / components / context / api）
+  src/                 React 应用（features / components / context / api / lib）
+  scripts/             check-architecture.mjs
   e2e/                 Playwright
-scripts/               setup.sh / dev.sh / e2e-server.sh
+scripts/               setup.sh / dev.sh / e2e-server.sh / lib.sh
 start.sh               生产模式启动
 docs/                  PRD、验证报告
 ```

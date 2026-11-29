@@ -83,7 +83,11 @@ class ServiceRegistry:
             with self.db.session() as session:
                 repo = ServiceRepository(session)
                 repo.add(service)
-                session.add(ServiceRuntime(service_id=service_id, status="STOPPED"))
+                session.add(
+                    ServiceRuntime(
+                        service_id=service_id, status=ServiceStatus.STOPPED.value
+                    )
+                )
                 EventRepository(session).add(
                     "service.created",
                     f"服务“{payload.name}”已创建。",
@@ -251,6 +255,10 @@ class ServiceRegistry:
             )
         self._delete_secrets_quietly(service_id, secret_keys)
 
+    def require(self, service_id: str) -> None:
+        with self.db.session() as session:
+            ServiceRepository(session).require(service_id)
+
     def registered_processes(self) -> set[tuple[int, float]]:
         """Process identities claimed by non-deleted services (Discovery read model)."""
         with self.db.session() as session:
@@ -288,8 +296,13 @@ class ServiceRegistry:
             updated_at=service.updated_at,
         )
 
+    def refresh_ports_listing(self) -> PortsResponse:
+        """Explicit refresh: scan, then return the shared attribution view."""
+        self.scanner.scan()
+        return self.ports_listing()
+
     def ports_listing(self) -> PortsResponse:
-        snapshot = self.scanner.latest() or self.scanner.scan()
+        snapshot = self.scanner.snapshot_or_scan()
         with self.db.session() as session:
             services = ServiceRepository(session).list_services()
         attribution = attribute_ports(services, snapshot.bindings)

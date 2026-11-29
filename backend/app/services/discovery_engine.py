@@ -76,7 +76,6 @@ DEV_COMMAND_PATTERNS = (
 
 @dataclass(frozen=True)
 class DiscoverySync:
-    response: DiscoveryResponse
     added: tuple[DiscoveryCandidate, ...]
     removed: tuple[str, ...]
 
@@ -353,7 +352,6 @@ class DiscoveryEngine:
             if candidate.id in added_ids
         )
         return DiscoverySync(
-            response=response,
             added=added,
             removed=tuple(sorted(removed_ids)),
         )
